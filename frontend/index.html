@@ -796,7 +796,7 @@
             <p data-i18n="checksHint">Die Prüfungen laufen jede Minute vom Dashboard aus. Nach zwei Fehlschlägen in Folge wird benachrichtigt.</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th data-i18n="checkName">Name</th><th data-i18n="checkType">Typ</th><th data-i18n="checkTarget">Ziel</th><th data-i18n="status">Status</th><th data-i18n="checkNotify">Benachrichtigen</th><th></th></tr></thead>
+                <thead><tr><th data-i18n="checkName">Name</th><th data-i18n="checkType">Typ</th><th data-i18n="checkTarget">Ziel</th><th data-i18n="checkEnabled">Aktiv</th><th data-i18n="status">Status</th><th data-i18n="checkNotify">Benachrichtigen</th><th></th></tr></thead>
                 <tbody id="checks-body"></tbody>
               </table>
             </div>
@@ -1399,8 +1399,9 @@
         unavailable: 'Nicht verfügbar', dockerUnavailable: 'Docker-Abfrage fehlgeschlagen',
         hardware: 'Hardware', swap: 'Swap', diskIo: 'Festplatten-I/O', network: 'Netzwerk', smart: 'S.M.A.R.T.', gpu: 'GPU',
         zfs: 'ZFS', battery: 'Akku', read: 'Lesen', write: 'Schreiben', healthy: 'In Ordnung', warning: 'Warnung', charging: 'lädt',
-        checks: 'Erreichbarkeit', checksHint: 'Die Prüfungen laufen jede Minute vom Dashboard aus. Nach zwei Fehlschlägen in Folge wird benachrichtigt.',
-        checkName: 'Name', checkType: 'Typ', checkTarget: 'Ziel', checkNotify: 'Benachrichtigen', checkAdd: 'Prüfung hinzufügen',
+        checks: 'Erreichbarkeit', checksHint: 'Die Prüfungen laufen jede Minute vom Dashboard aus. Nach zwei Fehlschlägen in Folge wird benachrichtigt. Deaktivierte Prüfungen werden pausiert und aus Tagesberichten ausgelassen.',
+        checkName: 'Name', checkType: 'Typ', checkTarget: 'Ziel', checkEnabled: 'Aktiv', checkEnabledLabel: 'Prüfung {name} aktivieren',
+        checkDisabledStatus: 'Deaktiviert', checkNotify: 'Benachrichtigen', checkAdd: 'Prüfung hinzufügen',
         checkTargetHelp: 'Ziel (URL bei HTTP, sonst Hostname oder IP)', checkPort: 'Port (nur TCP)',
         checkNotifyOutage: 'Bei Ausfall benachrichtigen', checkAddButton: 'Hinzufügen', checkRemove: 'Entfernen',
         noChecks: 'Noch keine Prüfungen eingerichtet.', checkPending: 'Wartet auf erste Prüfung', checkUp: 'Erreichbar',
@@ -1473,8 +1474,9 @@
         unavailable: 'Unavailable', dockerUnavailable: 'Docker query failed',
         hardware: 'Hardware', swap: 'Swap', diskIo: 'Disk I/O', network: 'Network', smart: 'S.M.A.R.T.', gpu: 'GPU',
         zfs: 'ZFS', battery: 'Battery', read: 'Read', write: 'Write', healthy: 'Healthy', warning: 'Warning', charging: 'charging',
-        checks: 'Reachability', checksHint: 'Checks run every minute from the dashboard. A notification is sent after two failures in a row.',
-        checkName: 'Name', checkType: 'Type', checkTarget: 'Target', checkNotify: 'Notify', checkAdd: 'Add check',
+        checks: 'Reachability', checksHint: 'Checks run every minute from the dashboard. A notification is sent after two failures in a row. Disabled checks are paused and omitted from daily reports.',
+        checkName: 'Name', checkType: 'Type', checkTarget: 'Target', checkEnabled: 'Enabled', checkEnabledLabel: 'Enable check {name}',
+        checkDisabledStatus: 'Disabled', checkNotify: 'Notify', checkAdd: 'Add check',
         checkTargetHelp: 'Target (URL for HTTP, otherwise host name or IP)', checkPort: 'Port (TCP only)',
         checkNotifyOutage: 'Notify on outage', checkAddButton: 'Add', checkRemove: 'Remove',
         noChecks: 'No checks configured yet.', checkPending: 'Waiting for first check', checkUp: 'Reachable',
@@ -1548,8 +1550,9 @@
         unavailable: 'Indisponible', dockerUnavailable: 'Échec de la requête Docker',
         hardware: 'Matériel', swap: 'Swap', diskIo: 'E/S disque', network: 'Réseau', smart: 'S.M.A.R.T.', gpu: 'GPU',
         zfs: 'ZFS', battery: 'Batterie', read: 'Lecture', write: 'Écriture', healthy: 'OK', warning: 'Avertissement', charging: 'en charge',
-        checks: 'Disponibilité', checksHint: 'Les vérifications s’exécutent chaque minute depuis le tableau de bord. Une notification est envoyée après deux échecs consécutifs.',
-        checkName: 'Nom', checkType: 'Type', checkTarget: 'Cible', checkNotify: 'Notifier', checkAdd: 'Ajouter une vérification',
+        checks: 'Disponibilité', checksHint: 'Les vérifications s’exécutent chaque minute depuis le tableau de bord. Une notification est envoyée après deux échecs consécutifs. Les vérifications désactivées sont suspendues et exclues des rapports quotidiens.',
+        checkName: 'Nom', checkType: 'Type', checkTarget: 'Cible', checkEnabled: 'Activée', checkEnabledLabel: 'Activer la vérification {name}',
+        checkDisabledStatus: 'Désactivée', checkNotify: 'Notifier', checkAdd: 'Ajouter une vérification',
         checkTargetHelp: 'Cible (URL pour HTTP, sinon nom d’hôte ou IP)', checkPort: 'Port (TCP uniquement)',
         checkNotifyOutage: 'Notifier en cas de panne', checkAddButton: 'Ajouter', checkRemove: 'Supprimer',
         noChecks: 'Aucune vérification configurée.', checkPending: 'En attente de la première vérification', checkUp: 'Joignable',
@@ -3109,18 +3112,20 @@
       function renderChecks() {
         const body = document.querySelector('#checks-body');
         if (!checksList.length) {
-          body.innerHTML = `<tr><td class="empty-row" colspan="6">${t('noChecks')}</td></tr>`;
+          body.innerHTML = `<tr><td class="empty-row" colspan="7">${t('noChecks')}</td></tr>`;
           return;
         }
         body.innerHTML = checksList.map((check, index) => {
           const status = check.status;
-          const text = !status ? t('checkPending')
+          const enabled = check.enabled !== false;
+          const text = !enabled ? t('checkDisabledStatus') : !status ? t('checkPending')
             : status.ok ? `${t('checkUp')}${status.latency_ms === null ? '' : ` · ${status.latency_ms} ms`}`
             : `${status.down ? t('checkDown') : t('checkFailing')}${status.error ? ` · ${status.error}` : ''}`;
           const target = check.type === 'tcp' ? `${check.target}:${check.port}` : check.target;
           return `<tr>
             <td>${escapeHtml(check.name)}</td><td>${escapeHtml(check.type.toUpperCase())}</td><td>${escapeHtml(target)}</td>
-            <td><span class="status-text ${status && !status.ok ? 'bad' : ''}"><span class="dot"></span> ${escapeHtml(text)}</span></td>
+            <td><input type="checkbox" data-toggle-check="${index}" aria-label="${escapeHtml(t('checkEnabledLabel', { name: check.name }))}" ${enabled ? 'checked' : ''}></td>
+            <td><span class="status-text ${enabled && status && !status.ok ? 'bad' : ''}"><span class="dot"></span> ${escapeHtml(text)}</span></td>
             <td>${check.notify ? '✓' : '—'}</td>
             <td><button type="button" data-remove-check="${index}">${t('checkRemove')}</button></td>
           </tr>`;
@@ -3139,7 +3144,9 @@
       async function saveChecks(checks) {
         const message = document.querySelector('#checks-message');
         try {
-          await api('/api/checks', 'PUT', { checks: checks.map(({ name, type, target, port, notify }) => ({ name, type, target, port, notify })) });
+          await api('/api/checks', 'PUT', { checks: checks.map(({ name, type, target, port, notify, enabled }) => ({
+            name, type, target, port, notify, enabled: enabled !== false
+          })) });
           message.textContent = t('saved');
           await loadChecks();
           return true;
@@ -3310,8 +3317,19 @@
         const form = event.currentTarget;
         const type = form.elements.type.value;
         const check = { name: form.elements.name.value, type, target: form.elements.target.value,
-                        port: type === 'tcp' ? Number(form.elements.port.value) || null : null, notify: form.elements.notify.checked };
+                        port: type === 'tcp' ? Number(form.elements.port.value) || null : null,
+                        notify: form.elements.notify.checked, enabled: true };
         if (await saveChecks([...checksList, check])) form.reset();
+      });
+      document.querySelector('#checks-body').addEventListener('change', async (event) => {
+        const toggle = event.target.closest('[data-toggle-check]');
+        if (!toggle) return;
+        const index = Number(toggle.dataset.toggleCheck);
+        if (!Number.isInteger(index) || index < 0 || index >= checksList.length) return;
+        const saved = await saveChecks(checksList.map((check, itemIndex) => ({
+          ...check, enabled: itemIndex === index ? toggle.checked : check.enabled !== false
+        })));
+        if (!saved) await loadChecks();
       });
       document.querySelector('#checks-body').addEventListener('click', (event) => {
         const button = event.target.closest('[data-remove-check]');

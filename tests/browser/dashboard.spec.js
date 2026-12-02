@@ -42,3 +42,19 @@ test('live refresh does not reset monitoring form selections or in-progress valu
   await expect(page.locator('#monitoring-form [name="minimum_duration_seconds"]')).toHaveValue('47');
   await expect(page.locator('#monitoring-form [data-sensor-setting="recovery_threshold"]')).toHaveValue('66');
 });
+
+test('reachability checks can be paused without removing their configuration', async ({ page }) => {
+  await page.goto('/#checks');
+  const enabled = page.locator('#checks-body [data-toggle-check="0"]');
+  await expect(enabled).toBeChecked();
+
+  const save = page.waitForResponse((response) =>
+    response.url().endsWith('/api/checks') && response.request().method() === 'PUT');
+  await enabled.uncheck();
+  await save;
+  await expect(page.locator('#checks-body [data-toggle-check="0"]')).not.toBeChecked();
+
+  await page.reload();
+  await expect(page.locator('#checks-body [data-toggle-check="0"]')).not.toBeChecked();
+  await expect(page.locator('#checks-body')).toContainText('website');
+});

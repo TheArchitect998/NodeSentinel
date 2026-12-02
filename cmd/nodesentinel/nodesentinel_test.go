@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -358,10 +359,23 @@ func TestMonitoringAndChecksKeepTheirAPIValidation(t *testing.T) {
 		t.Errorf("sensor settings were not preserved: %+v", sensors)
 	}
 	checks := map[string]any{"checks": []map[string]any{
-		{"name": "web", "type": "tcp", "target": "host.test", "port": 443},
+		{"name": "web", "type": "tcp", "target": "host.test", "port": 443, "enabled": true},
+		{"name": "paused", "type": "dns", "target": "paused.test", "enabled": false},
 	}}
 	if response := request(t, handler, http.MethodPut, "/api/checks", checks, cookie); response.Code != http.StatusOK {
 		t.Fatalf("valid checks status = %d: %s", response.Code, response.Body.String())
+	}
+	settings, err := store.readSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedChecks := settings["checks"].([]any)
+	if len(savedChecks) != 2 {
+		t.Fatalf("saved checks = %+v, want 2", savedChecks)
+	}
+	paused, pausedOK := savedChecks[1].(map[string]any)
+	if !pausedOK || boolValue(paused["enabled"]) {
+		t.Fatalf("disabled check was not persisted: %+v", savedChecks)
 	}
 
 	checks = map[string]any{"checks": []map[string]any{
@@ -574,6 +588,103 @@ func TestBackupRestoreRestoresSettingsAndBothDatabases(t *testing.T) {
 	}
 }
 
+func TestBackupRestoreMigratesLegacySQLiteData(t *testing.T) {
+	stateDir := t.TempDir()
+	metricsDB, err := openSQLite(filepath.Join(stateDir, "metrics.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	monitorDB, err := openSQLite(filepath.Join(stateDir, "monitoring.sqlite3"))
+	if err != nil {
+		metricsDB.Close()
+		t.Fatal(err)
+	}
+	legacyOpen := true
+	t.Cleanup(func() {
+		if legacyOpen {
+			if err := metricsDB.Close(); err != nil {
+				t.Errorf("close legacy metrics database: %v", err)
+			}
+			if err := monitorDB.Close(); err != nil {
+				t.Errorf("close legacy monitoring database: %v", err)
+			}
+		}
+	})
+	if _, err := metricsDB.Exec(`CREATE TABLE metrics (
+		host TEXT NOT NULL, time INTEGER NOT NULL, cpu REAL, ram REAL, disk REAL, temperature REAL,
+		PRIMARY KEY(host, time))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := metricsDB.Exec(`INSERT INTO metrics VALUES ('host', 120, 10, 20, 30, 40)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`CREATE TABLE samples (host TEXT, time REAL, temperature REAL)`,
+		`CREATE TABLE events (host TEXT, kind TEXT, time REAL, event_id TEXT PRIMARY KEY)`,
+		`CREATE TABLE cursors (host TEXT, kind TEXT, started INTEGER, until_time INTEGER, PRIMARY KEY(host, kind))`,
+		`CREATE TABLE temperatures (host TEXT PRIMARY KEY, above INTEGER, last_sent REAL)`,
+		`CREATE TABLE reports (host TEXT, day TEXT, PRIMARY KEY(host, day))`,
+		`CREATE TABLE provider_temperatures (host TEXT, provider TEXT, above INTEGER, last_sent REAL, PRIMARY KEY(host, provider))`,
+	} {
+		if _, err := monitorDB.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := monitorDB.Exec(`INSERT INTO samples VALUES ('host', 120, 40)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitorDB.Exec(`INSERT INTO reports VALUES ('host', '2026-12-01')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := monitorDB.Exec(`INSERT INTO provider_temperatures VALUES ('host', 'telegram', 1, 120)`); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := json.Marshal(map[string]any{"theme": "dark"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "settings.json"), settings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyStore := &dashboardStore{db: metricsDB, monitorDB: monitorDB, stateDir: stateDir}
+	backup, err := newDashboard(legacyStore, dashboardConfig{}).createBackup(context.Background())
+	if err != nil {
+		t.Fatalf("create legacy backup: %v", err)
+	}
+	if err := legacyStore.close(); err != nil {
+		t.Fatal(err)
+	}
+	legacyOpen = false
+	marker, err := json.Marshal(map[string]string{"id": backup.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFileAtomic(stateDir, pendingRestoreFile, marker); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := openDashboardStoreAt(stateDir)
+	if err != nil {
+		t.Fatalf("restore and migrate legacy databases: %v", err)
+	}
+	defer restored.close()
+
+	var count int
+	if err := restored.db.QueryRow(`SELECT COUNT(*) FROM metrics WHERE host='host' AND time=120`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("legacy metrics after restore = %d, err=%v", count, err)
+	}
+	if err := restored.monitorDB.QueryRow(`SELECT COUNT(*) FROM provider_sensor_temperatures
+		WHERE host='host' AND sensor='__aggregate__' AND provider='telegram' AND above=1`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("migrated sensor alert state = %d, err=%v", count, err)
+	}
+	if err := restored.monitorDB.QueryRow(`SELECT COUNT(*) FROM provider_reports
+		WHERE host='host' AND provider='telegram' AND day='2026-12-01'`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("migrated report state = %d, err=%v", count, err)
+	}
+	if err := restored.monitorDB.QueryRow(`SELECT COUNT(*) FROM migrations`).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("applied migration count = %d, err=%v", count, err)
+	}
+}
+
 func TestDashboardUsesExistingHistoryDatabase(t *testing.T) {
 	state := t.TempDir()
 	path := filepath.Join(state, "metrics.sqlite3")
@@ -663,6 +774,70 @@ func TestHistorySupportsPlannedRangesAndTemperatureSensors(t *testing.T) {
 	}
 }
 
+func TestHistoryMarksMissingBucketsAndMetricSamples(t *testing.T) {
+	d, store := testDashboard(t, map[string]agentConfig{"host": {URL: "http://agent.invalid"}})
+	hash, err := passwordHash("correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.writeSettings(map[string]any{"password": hash}); err != nil {
+		t.Fatal(err)
+	}
+	sampleTime := time.Now().Unix()/60*60 - 60
+	for _, sample := range []struct {
+		at                   int64
+		cpu, ram, disk, temp any
+	}{
+		{sampleTime - 120, 10, 20, 30, 40},
+		{sampleTime, 25, nil, nil, nil},
+	} {
+		if _, err := store.db.Exec(`INSERT INTO metrics VALUES (?, ?, ?, ?, ?, ?)`,
+			"host", sample.at, sample.cpu, sample.ram, sample.disk, sample.temp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cookie := loginForTest(t, d, "correct-password")
+	response := request(t, d.handler(), http.MethodGet, "/api/history?host=host&hours=1", nil, cookie)
+	if response.Code != http.StatusOK {
+		t.Fatalf("history status = %d: %s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Points []struct {
+			Time     int64           `json:"time"`
+			Complete bool            `json:"complete"`
+			Missing  map[string]bool `json:"missing"`
+		} `json:"points"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	pointAt := func(timestamp int64) (struct {
+		Time     int64           `json:"time"`
+		Complete bool            `json:"complete"`
+		Missing  map[string]bool `json:"missing"`
+	}, bool) {
+		for _, point := range payload.Points {
+			if point.Time == timestamp {
+				return point, true
+			}
+		}
+		return struct {
+			Time     int64           `json:"time"`
+			Complete bool            `json:"complete"`
+			Missing  map[string]bool `json:"missing"`
+		}{}, false
+	}
+	partial, ok := pointAt(sampleTime)
+	if !ok || !partial.Complete || partial.Missing["cpu"] || !partial.Missing["ram"] ||
+		!partial.Missing["disk"] || !partial.Missing["temperature"] {
+		t.Fatalf("partial sample bucket = %+v, found=%v", partial, ok)
+	}
+	gap, ok := pointAt(sampleTime - 60)
+	if !ok || gap.Complete || !gap.Missing["cpu"] || !gap.Missing["ram"] {
+		t.Fatalf("missing bucket = %+v, found=%v", gap, ok)
+	}
+}
+
 func TestMonitoringRetentionPrunesEventsAndReportsByConfiguredDays(t *testing.T) {
 	d, store := testDashboard(t, nil)
 	if err := store.writeSettings(map[string]any{"monitoring": map[string]any{"event_retention_days": 2}}); err != nil {
@@ -688,6 +863,14 @@ func TestMonitoringRetentionPrunesEventsAndReportsByConfiguredDays(t *testing.T)
 		if _, err := store.monitorDB.Exec(`INSERT INTO provider_reports VALUES (?, ?, ?)`, "host", "telegram", day); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := store.monitorDB.Exec(`INSERT INTO provider_check_reports VALUES (?, ?)`, "webhook", day); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.monitorDB.Exec(`INSERT INTO check_results
+			(name, type, target, time, success, down) VALUES ('check', 'http', 'https://example.test', ?, 1, 0)`,
+			sample.day.Unix()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := d.monitorOnce(context.Background(), now); err != nil {
 		t.Fatal(err)
@@ -699,6 +882,8 @@ func TestMonitoringRetentionPrunesEventsAndReportsByConfiguredDays(t *testing.T)
 		{`SELECT COUNT(*) FROM events WHERE event_id=?`, []any{"old-event"}},
 		{`SELECT COUNT(*) FROM reports WHERE day=?`, []any{old.Format("2006-01-02")}},
 		{`SELECT COUNT(*) FROM provider_reports WHERE day=?`, []any{old.Format("2006-01-02")}},
+		{`SELECT COUNT(*) FROM provider_check_reports WHERE provider='webhook' AND day=?`, []any{old.Format("2006-01-02")}},
+		{`SELECT COUNT(*) FROM check_results WHERE time=?`, []any{old.Unix()}},
 	} {
 		var count int
 		if err := store.monitorDB.QueryRow(query.sql, query.args...).Scan(&count); err != nil {
@@ -707,6 +892,162 @@ func TestMonitoringRetentionPrunesEventsAndReportsByConfiguredDays(t *testing.T)
 		if count != 0 {
 			t.Errorf("expired retention row count = %d, want 0", count)
 		}
+	}
+}
+
+func TestReachabilityResultsPersistFailureStateAcrossRestart(t *testing.T) {
+	var responseStatus atomic.Int32
+	responseStatus.Store(http.StatusServiceUnavailable)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(int(responseStatus.Load()))
+	}))
+	defer server.Close()
+
+	d, store := testDashboard(t, nil)
+	if err := store.writeSettings(map[string]any{"checks": []map[string]any{
+		{"name": "web", "type": "http", "target": server.URL, "notify": false},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Unix()
+	if _, err := store.monitorDB.Exec(`INSERT INTO check_results
+		(name, type, target, time, success, down) VALUES ('web', 'http', ?, ?, 0, 0)`,
+		server.URL, start-300); err != nil {
+		t.Fatal(err)
+	}
+	for index := int64(0); index < 2; index++ {
+		if err := d.evaluateChecks(context.Background(), start+index); err != nil {
+			t.Fatalf("evaluate failing check: %v", err)
+		}
+	}
+	restarted := newDashboard(store, dashboardConfig{})
+	if err := restarted.evaluateChecks(context.Background(), start+2); err != nil {
+		t.Fatalf("evaluate after dashboard restart: %v", err)
+	}
+	restarted.mu.Lock()
+	down := boolValue(restarted.checkStatus["web"]["down"])
+	restarted.mu.Unlock()
+	if !down {
+		t.Fatal("persisted failure streak was lost across dashboard restart")
+	}
+	responseStatus.Store(http.StatusOK)
+	if err := restarted.evaluateChecks(context.Background(), start+3); err != nil {
+		t.Fatalf("evaluate recovered check: %v", err)
+	}
+	restarted.mu.Lock()
+	recovered := boolValue(restarted.checkStatus["web"]["ok"]) && !boolValue(restarted.checkStatus["web"]["down"])
+	restarted.mu.Unlock()
+	if !recovered {
+		t.Fatal("successful check did not clear the persisted outage state")
+	}
+	var resultCount int
+	if err := store.monitorDB.QueryRow(`SELECT COUNT(*) FROM check_results WHERE name='web'`).Scan(&resultCount); err != nil {
+		t.Fatal(err)
+	}
+	if resultCount != 5 {
+		t.Fatalf("persisted check results = %d, want 5", resultCount)
+	}
+}
+
+func TestDailyReachabilityReportSummarizesOutagesAndUsesLocalDate(t *testing.T) {
+	previousLocation := time.Local
+	time.Local = time.FixedZone("Test/West", -7*60*60)
+	t.Cleanup(func() { time.Local = previousLocation })
+
+	d, store := testDashboard(t, nil)
+	localNow := time.Date(2026, 12, 2, 0, 30, 0, 0, time.Local)
+	since := localNow.Unix() - 86400
+	checks := []map[string]any{
+		{"name": "web", "type": "http", "target": "https://example.test/health?token=private", "enabled": true},
+		{"name": "database", "type": "tcp", "target": "db.example", "port": float64(5432), "enabled": true},
+		{"name": "fresh", "type": "dns", "target": "new.example", "enabled": true},
+		{"name": "paused", "type": "http", "target": "https://paused.example", "enabled": false},
+	}
+	if err := store.writeSettings(map[string]any{"checks": checks}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range []struct {
+		name    string
+		time    int64
+		success int
+		down    int
+		latency any
+	}{
+		{"web", since + 60, 1, 0, 50},
+		{"web", since + 120, 0, 0, nil},
+		{"web", since + 180, 0, 1, nil},
+		{"web", since + 240, 0, 1, nil},
+		{"web", since + 300, 1, 0, 90},
+		{"web", localNow.Unix() - 60, 1, 0, 100},
+		{"database", since + 60, 0, 1, nil},
+		{"database", since + 120, 0, 1, nil},
+		{"database", localNow.Unix() - 60, 0, 1, nil},
+		{"paused", since + 60, 0, 1, nil},
+		{"removed", since + 60, 0, 1, nil},
+	} {
+		target, kind := "https://example.test/health?token=private", "http"
+		if sample.name == "database" {
+			target, kind = "db.example", "tcp"
+		} else if sample.name == "paused" {
+			target = "https://paused.example"
+		} else if sample.name == "removed" {
+			target = "https://removed.example"
+		}
+		if _, err := store.monitorDB.Exec(`INSERT INTO check_results
+			(name, type, target, time, success, down, latency_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			sample.name, kind, target, sample.time, sample.success, sample.down, sample.latency); err != nil {
+			t.Fatal(err)
+		}
+	}
+	messages := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode notification: %v", err)
+		}
+		messages <- payload.Message
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	providers := map[string]map[string]any{"webhook": {"webhook_url": server.URL}}
+	if err := d.sendDailyReports(context.Background(), providers, localNow, "00:00"); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("daily reachability notifications = %d, want 1", len(messages))
+	}
+	message := <-messages
+	for _, expected := range []string{
+		"web (HTTP: https://example.test/health) — Wiederhergestellt",
+		"erfolgreich: 3/6; Verfügbarkeit: 50.0%",
+		"Mittlere Antwortzeit: 80 ms",
+		"Ausfallverlauf:",
+		"database (TCP: db.example) — Ausfall läuft",
+		"Keine Messdaten",
+	} {
+		if !strings.Contains(message, expected) {
+			t.Errorf("daily reachability report missing %q:\n%s", expected, message)
+		}
+	}
+	for _, excluded := range []string{"private", "paused", "removed"} {
+		if strings.Contains(message, excluded) {
+			t.Errorf("daily reachability report includes %q:\n%s", excluded, message)
+		}
+	}
+	var reportDay string
+	if err := store.monitorDB.QueryRow(`SELECT day FROM provider_check_reports WHERE provider='webhook'`).Scan(&reportDay); err != nil {
+		t.Fatal(err)
+	}
+	if reportDay != "2026-12-02" {
+		t.Fatalf("report day = %q, want local date 2026-12-02", reportDay)
+	}
+	if err := d.sendDailyReports(context.Background(), providers, localNow.Add(time.Minute), "00:00"); err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 0 {
+		t.Fatalf("same-day report was sent %d times, want once", len(messages))
 	}
 }
 

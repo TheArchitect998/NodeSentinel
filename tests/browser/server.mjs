@@ -6,6 +6,7 @@ import path from 'node:path';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const indexPath = path.join(root, 'frontend', 'index.html');
 let cpu = 28;
+let checks = [{ name: 'website', type: 'http', target: 'https://example.test/health', enabled: true, notify: true }];
 
 function dashboardData() {
   return Object.fromEntries(Array.from({ length: 10 }, (_, index) => {
@@ -88,7 +89,14 @@ const server = createServer(async (request, response) => {
     return;
   }
   if (request.method === 'GET' && url.pathname === '/api/checks') {
-    sendJSON(response, 200, { checks: [] });
+    sendJSON(response, 200, { checks });
+    return;
+  }
+  if (request.method === 'PUT' && url.pathname === '/api/checks') {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    checks = JSON.parse(body).checks;
+    sendJSON(response, 200, { ok: true });
     return;
   }
   if (request.method === 'GET' && url.pathname === '/api/events') {

@@ -62,6 +62,14 @@ repository and published at **https://nodesentinel.de/en/docs/**.
 - [Configuration](https://nodesentinel.de/en/docs/configuration/)
 - [Reverse proxy and HTTPS](https://nodesentinel.de/en/docs/reverse-proxy/)
 
+## Daily Reachability Reports
+
+When daily reports are enabled, NodeSentinel sends a separate summary for active
+reachability checks once per local calendar day. It includes recorded versus
+expected probes, success counts, availability, average response time, and recent
+or ongoing outages. Disabled and removed checks are excluded. Notification text
+currently follows the existing German daily-report format.
+
 ## Process Monitoring and Backups
 
 The agent can monitor explicitly selected host processes in addition to

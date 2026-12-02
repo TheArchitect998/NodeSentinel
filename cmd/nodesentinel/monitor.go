@@ -67,22 +67,58 @@ func (d *dashboard) evaluateChecks(ctx context.Context, now int64) error {
 	}
 	checks, _ := settings["checks"].([]any)
 	normalized := make([]map[string]any, 0, len(checks))
-	known := map[string]bool{}
+	known := map[string]string{}
 	for _, raw := range checks {
 		check, ok := raw.(map[string]any)
-		if ok {
+		if ok && checkEnabled(check) {
 			normalized = append(normalized, check)
-			known[stringValue(check["name"])] = true
+			known[stringValue(check["name"])] = checkIdentity(check)
 		}
 	}
 	d.mu.Lock()
+	for name := range d.checkIdentity {
+		if _, exists := known[name]; !exists {
+			delete(d.checkFailures, name)
+			delete(d.checkIdentity, name)
+		}
+	}
 	for name := range d.checkStatus {
-		if !known[name] {
+		if _, exists := known[name]; !exists {
+			delete(d.checkStatus, name)
+		}
+	}
+	if d.checkIdentity == nil {
+		d.checkIdentity = make(map[string]string)
+	}
+	for name, identity := range known {
+		if previous, exists := d.checkIdentity[name]; exists && previous != identity {
 			delete(d.checkStatus, name)
 			delete(d.checkFailures, name)
 		}
+		d.checkIdentity[name] = identity
 	}
 	d.mu.Unlock()
+	if err := d.pruneRemovedCheckResults(known); err != nil {
+		return err
+	}
+	for _, check := range normalized {
+		name := stringValue(check["name"])
+		d.mu.Lock()
+		_, initialized := d.checkFailures[name]
+		d.mu.Unlock()
+		if initialized {
+			continue
+		}
+		failures, err := d.previousCheckFailures(check, now)
+		if err != nil {
+			return err
+		}
+		d.mu.Lock()
+		if _, initialized := d.checkFailures[name]; !initialized {
+			d.checkFailures[name] = failures
+		}
+		d.mu.Unlock()
+	}
 	providers := enabledProviders(settings)
 	results := make([]struct {
 		ok      bool
@@ -110,6 +146,23 @@ func (d *dashboard) evaluateChecks(ctx context.Context, now int64) error {
 		d.checkStatus[name] = map[string]any{"ok": results[index].ok, "down": down,
 			"latency_ms": results[index].latency, "error": results[index].err, "checked_at": now}
 		d.mu.Unlock()
+		successValue, downValue := 0, 0
+		if results[index].ok {
+			successValue = 1
+		}
+		if down {
+			downValue = 1
+		}
+		var checkError any
+		if results[index].err != nil {
+			checkError = fmt.Sprint(results[index].err)
+		}
+		if _, err := d.store.monitorDB.Exec(`INSERT OR REPLACE INTO check_results
+			(name, type, target, time, success, down, latency_ms, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			name, stringValue(check["type"]), stringValue(check["target"]), now,
+			successValue, downValue, results[index].latency, checkError); err != nil {
+			return fmt.Errorf("save reachability result for %s: %w", name, err)
+		}
 		if !boolValue(check["notify"]) || len(providers) == 0 {
 			continue
 		}
@@ -138,6 +191,82 @@ func (d *dashboard) evaluateChecks(ctx context.Context, now int64) error {
 			if _, err := d.store.monitorDB.Exec(`INSERT OR REPLACE INTO provider_checks VALUES (?, ?, ?)`, name, provider, down); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func checkEnabled(check map[string]any) bool {
+	enabled, configured := check["enabled"]
+	return !configured || boolValue(enabled)
+}
+
+func checkIdentity(check map[string]any) string {
+	return stringValue(check["type"]) + "\x00" + stringValue(check["target"])
+}
+
+func (d *dashboard) previousCheckFailures(check map[string]any, now int64) (int, error) {
+	rows, err := d.store.monitorDB.Query(`SELECT success, time FROM check_results
+		WHERE name=? AND type=? AND target=? ORDER BY time DESC LIMIT 2`,
+		stringValue(check["name"]), stringValue(check["type"]), stringValue(check["target"]))
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	failures := 0
+	first := true
+	previousTimestamp := int64(0)
+	for rows.Next() {
+		var success int
+		var timestamp int64
+		if err := rows.Scan(&success, &timestamp); err != nil {
+			return 0, err
+		}
+		if first {
+			first = false
+			if timestamp > now || now-timestamp > int64(2*time.Minute/time.Second) {
+				return 0, nil
+			}
+		} else if previousTimestamp-timestamp > int64(2*time.Minute/time.Second) {
+			break
+		}
+		previousTimestamp = timestamp
+		if success != 0 {
+			break
+		}
+		failures++
+	}
+	return failures, rows.Err()
+}
+
+func (d *dashboard) pruneRemovedCheckResults(known map[string]string) error {
+	rows, err := d.store.monitorDB.Query(`SELECT DISTINCT name, type, target FROM check_results`)
+	if err != nil {
+		return err
+	}
+	var removed []struct{ name, kind, target string }
+	for rows.Next() {
+		var name, kind, target string
+		if err := rows.Scan(&name, &kind, &target); err != nil {
+			rows.Close()
+			return err
+		}
+		identity, exists := known[name]
+		if !exists || identity != kind+"\x00"+target {
+			removed = append(removed, struct{ name, kind, target string }{name, kind, target})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, check := range removed {
+		if _, err := d.store.monitorDB.Exec(`DELETE FROM check_results WHERE name=? AND type=? AND target=?`,
+			check.name, check.kind, check.target); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -181,8 +310,14 @@ func (d *dashboard) monitorOnce(ctx context.Context, now time.Time) error {
 	if _, err := d.store.monitorDB.Exec(`DELETE FROM events WHERE time < ?`, retentionCutoff); err != nil {
 		return err
 	}
+	if _, err := d.store.monitorDB.Exec(`DELETE FROM check_results WHERE time < ?`, retentionCutoff); err != nil {
+		return err
+	}
 	cutoffDay := now.AddDate(0, 0, -retentionDays).Format("2006-01-02")
 	if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_reports WHERE day < ?`, cutoffDay); err != nil {
+		return err
+	}
+	if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_check_reports WHERE day < ?`, cutoffDay); err != nil {
 		return err
 	}
 	if _, err := d.store.monitorDB.Exec(`DELETE FROM reports WHERE day < ?`, cutoffDay); err != nil {
@@ -777,7 +912,253 @@ func (d *dashboard) sendDailyReports(ctx context.Context, activeProviders map[st
 			}
 		}
 	}
+	return d.sendDailyCheckReport(ctx, activeProviders, now)
+}
+
+type checkReportSample struct {
+	time      int64
+	success   bool
+	down      bool
+	latencyMS sql.NullFloat64
+	baseline  bool
+}
+
+type checkOutage struct {
+	start          int64
+	end            int64
+	ongoing        bool
+	startedEarlier bool
+}
+
+func (d *dashboard) sendDailyCheckReport(ctx context.Context, activeProviders map[string]map[string]any, now time.Time) error {
+	settings, err := d.store.readSettings()
+	if err != nil {
+		return err
+	}
+	rawChecks, _ := settings["checks"].([]any)
+	checks := make([]map[string]any, 0, len(rawChecks))
+	for _, raw := range rawChecks {
+		check, ok := raw.(map[string]any)
+		if ok && checkEnabled(check) {
+			checks = append(checks, check)
+		}
+	}
+	if len(checks) == 0 {
+		return nil
+	}
+	sort.Slice(checks, func(i, j int) bool {
+		return stringValue(checks[i]["name"]) < stringValue(checks[j]["name"])
+	})
+	message, err := d.buildDailyCheckReport(checks, now)
+	if err != nil {
+		return err
+	}
+	day := now.In(time.Local).Format("2006-01-02")
+	for provider, providerSettings := range activeProviders {
+		if d.deliveryPaused(provider, providerSettings) {
+			continue
+		}
+		var exists int
+		err := d.store.monitorDB.QueryRow(`SELECT 1 FROM provider_check_reports WHERE provider=? AND day=?`,
+			provider, day).Scan(&exists)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := d.sendNotification(ctx, provider, providerSettings, message); err != nil {
+			log.Printf("Daily reachability report failed for %s: %s", provider, notificationError(err))
+			continue
+		}
+		if _, err := d.store.monitorDB.Exec(`INSERT INTO provider_check_reports VALUES (?, ?)`, provider, day); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func (d *dashboard) buildDailyCheckReport(checks []map[string]any, now time.Time) (string, error) {
+	const reportLimit = 3500
+	since, until := now.Unix()-86400, now.Unix()
+	lines := []string{"🌐 Erreichbarkeitsprüfungen (letzte 24h):"}
+	for _, check := range checks {
+		name, kind, target := stringValue(check["name"]), stringValue(check["type"]), stringValue(check["target"])
+		safeTarget := safeCheckReportTarget(kind, target)
+		samples, err := d.dailyCheckSamples(check, since, until)
+		if err != nil {
+			return "", fmt.Errorf("read daily results for check %s: %w", name, err)
+		}
+		total, successes, latencyTotal, latencyCount := len(samples), 0, float64(0), 0
+		for _, sample := range samples {
+			if sample.baseline {
+				total--
+				continue
+			}
+			if sample.success {
+				successes++
+				if sample.latencyMS.Valid {
+					latencyTotal += sample.latencyMS.Float64
+					latencyCount++
+				}
+			}
+		}
+		status := "Keine Messdaten"
+		var outages []checkOutage
+		latestIndex := len(samples) - 1
+		for latestIndex >= 0 && samples[latestIndex].baseline {
+			latestIndex--
+		}
+		if latestIndex >= 0 {
+			latest := samples[latestIndex]
+			switch {
+			case until-latest.time > int64(2*time.Minute/time.Second):
+				status = "Keine aktuellen Messdaten"
+			case latest.down:
+				status = "Ausfall läuft"
+			case !latest.success:
+				status = "Fehler (noch nicht bestätigt)"
+			default:
+				status = "OK"
+			}
+			outages = checkOutages(samples, since, until)
+			if latest.success && until-latest.time <= int64(2*time.Minute/time.Second) &&
+				len(outages) > 0 && !outages[len(outages)-1].ongoing && outages[len(outages)-1].end > 0 {
+				status = "Wiederhergestellt"
+			}
+		}
+		checkLines := []string{fmt.Sprintf("- %s (%s: %s) — %s", name, strings.ToUpper(kind), safeTarget, status)}
+		if total > 0 {
+			availability := float64(successes) * 100 / float64(total)
+			checkLines = append(checkLines, fmt.Sprintf(
+				"  Erfasste Prüfungen: %d/1440 erwartet; erfolgreich: %d/%d; Verfügbarkeit: %.1f%%",
+				total, successes, total, availability))
+			if latencyCount > 0 {
+				checkLines = append(checkLines, fmt.Sprintf("  Mittlere Antwortzeit: %.0f ms", latencyTotal/float64(latencyCount)))
+			}
+		}
+		for _, outage := range lastCheckOutages(outages, 3) {
+			if outage.ongoing {
+				if outage.startedEarlier {
+					checkLines = append(checkLines, "  Ausfallverlauf: bereits zu Beginn des Zeitraums aktiv")
+				} else {
+					checkLines = append(checkLines, "  Ausfallverlauf: läuft seit "+formatCheckReportTime(outage.start))
+				}
+			} else if outage.end == 0 {
+				if outage.startedEarlier {
+					checkLines = append(checkLines, "  Ausfallverlauf: vor Beginn des Zeitraums aktiv; aktueller Zustand unbekannt")
+				} else {
+					checkLines = append(checkLines, "  Ausfallverlauf: zuletzt seit "+formatCheckReportTime(outage.start)+" aktiv; aktueller Zustand unbekannt")
+				}
+			} else {
+				checkLines = append(checkLines, fmt.Sprintf("  Ausfallverlauf: %s bis %s",
+					formatCheckReportTime(outage.start), formatCheckReportTime(outage.end)))
+			}
+		}
+		if len(outages) > 3 {
+			checkLines = append(checkLines, fmt.Sprintf("  Weitere Ausfälle im Zeitraum: %d", len(outages)-3))
+		}
+		nextLength := len([]rune(strings.Join(append(append([]string{}, lines...), checkLines...), "\n")))
+		if nextLength > reportLimit {
+			lines = append(lines, "Weitere Prüfungen wegen der Nachrichtenlänge ausgelassen.")
+			break
+		}
+		lines = append(lines, checkLines...)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func (d *dashboard) dailyCheckSamples(check map[string]any, since, until int64) ([]checkReportSample, error) {
+	name, kind, target := stringValue(check["name"]), stringValue(check["type"]), stringValue(check["target"])
+	var previousDown int
+	var previousTime int64
+	err := d.store.monitorDB.QueryRow(`SELECT down, time FROM check_results
+		WHERE name=? AND type=? AND target=? AND time<?
+		ORDER BY time DESC LIMIT 1`, name, kind, target, since).Scan(&previousDown, &previousTime)
+	hasPrevious := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	rows, err := d.store.monitorDB.Query(`SELECT time, success, down, latency_ms FROM check_results
+		WHERE name=? AND type=? AND target=? AND time>=? AND time<=?
+		ORDER BY time`, name, kind, target, since, until)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	samples := make([]checkReportSample, 0)
+	if hasPrevious {
+		samples = append(samples, checkReportSample{time: previousTime, down: previousDown != 0, baseline: true})
+	}
+	for rows.Next() {
+		var sample checkReportSample
+		var success, down int
+		if err := rows.Scan(&sample.time, &success, &down, &sample.latencyMS); err != nil {
+			return nil, err
+		}
+		sample.success, sample.down = success != 0, down != 0
+		samples = append(samples, sample)
+	}
+	return samples, rows.Err()
+}
+
+func checkOutages(samples []checkReportSample, since, until int64) []checkOutage {
+	var outages []checkOutage
+	down := false
+	var start int64
+	startedEarlier := false
+	latestTime := int64(0)
+	for _, sample := range samples {
+		if !sample.baseline {
+			latestTime = sample.time
+		}
+		if sample.baseline {
+			if sample.down && since-sample.time <= int64(2*time.Minute/time.Second) {
+				down, start, startedEarlier = true, since, true
+			}
+			continue
+		}
+		if sample.down && !down {
+			down, start, startedEarlier = true, sample.time, false
+		} else if !sample.down && down {
+			outages = append(outages, checkOutage{start: start, end: sample.time, startedEarlier: startedEarlier})
+			down, startedEarlier = false, false
+		}
+	}
+	if down {
+		if latestTime > 0 && until-latestTime <= int64(2*time.Minute/time.Second) {
+			outages = append(outages, checkOutage{start: start, end: until, ongoing: true, startedEarlier: startedEarlier})
+		} else {
+			outages = append(outages, checkOutage{start: start, startedEarlier: startedEarlier})
+		}
+	}
+	return outages
+}
+
+func lastCheckOutages(outages []checkOutage, limit int) []checkOutage {
+	if len(outages) <= limit {
+		return outages
+	}
+	return outages[len(outages)-limit:]
+}
+
+func safeCheckReportTarget(kind, target string) string {
+	if kind != "http" {
+		return target
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return target
+	}
+	parsed.User = nil
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	return parsed.String()
+}
+
+func formatCheckReportTime(timestamp int64) string {
+	return time.Unix(timestamp, 0).In(time.Local).Format("02.01.2006 15:04 MST")
 }
 
 func (d *dashboard) fetchMetrics(ctx context.Context, name string, item agentConfig) (map[string]any, error) {

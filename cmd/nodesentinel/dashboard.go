@@ -89,6 +89,7 @@ type dashboard struct {
 	providerLocks map[string]*sync.Mutex
 	checkStatus   map[string]map[string]any
 	checkFailures map[string]int
+	checkIdentity map[string]string
 	hardwareCheck map[string]time.Time
 	pushAgents    map[string]*pushSession
 	background    sync.WaitGroup
@@ -222,7 +223,7 @@ func newDashboard(store *dashboardStore, cfg dashboardConfig) *dashboard {
 		sessions:     make(map[string]time.Time), loginAttempts: make(map[string][]time.Time),
 		providerState: make(map[string]providerFailure), checkStatus: make(map[string]map[string]any),
 		providerLocks: make(map[string]*sync.Mutex),
-		checkFailures: make(map[string]int), hardwareCheck: make(map[string]time.Time),
+		checkFailures: make(map[string]int), checkIdentity: make(map[string]string), hardwareCheck: make(map[string]time.Time),
 		pushAgents: make(map[string]*pushSession),
 	}
 }
@@ -322,6 +323,12 @@ var monitoringSchemaStatements = []string{
 		above_since INTEGER, below_since INTEGER, last_sent INTEGER NOT NULL DEFAULT 0,
 		PRIMARY KEY(host, sensor, provider))`,
 	`CREATE TABLE IF NOT EXISTS provider_reports (host TEXT, provider TEXT, day TEXT, PRIMARY KEY(host, provider, day))`,
+	`CREATE TABLE IF NOT EXISTS provider_check_reports (provider TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(provider, day))`,
+	`CREATE TABLE IF NOT EXISTS check_results (
+		name TEXT NOT NULL, type TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL,
+		success INTEGER NOT NULL, down INTEGER NOT NULL, latency_ms REAL, error TEXT,
+		PRIMARY KEY(name, type, target, time))`,
+	`CREATE INDEX IF NOT EXISTS check_results_time ON check_results(time)`,
 	`CREATE TABLE IF NOT EXISTS provider_hardware (host TEXT, provider TEXT, issues TEXT, last_sent REAL, PRIMARY KEY(host, provider))`,
 	`CREATE TABLE IF NOT EXISTS provider_checks (name TEXT, provider TEXT, down INTEGER, PRIMARY KEY(name, provider))`,
 	`CREATE TABLE IF NOT EXISTS notification_cursors (host TEXT, provider TEXT, kind TEXT, until_time INTEGER NOT NULL, PRIMARY KEY(host, provider, kind))`,
@@ -1239,11 +1246,12 @@ func (d *dashboard) setMonitoring(w http.ResponseWriter, r *http.Request) {
 }
 
 type checkInput struct {
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Target string `json:"target"`
-	Port   *int   `json:"port"`
-	Notify *bool  `json:"notify"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Target  string `json:"target"`
+	Port    *int   `json:"port"`
+	Notify  *bool  `json:"notify"`
+	Enabled *bool  `json:"enabled"`
 }
 
 func (d *dashboard) getChecks(w http.ResponseWriter, r *http.Request) {
@@ -1317,8 +1325,12 @@ func (d *dashboard) setChecks(w http.ResponseWriter, r *http.Request) {
 		if check.Notify != nil {
 			notify = *check.Notify
 		}
+		enabled := true
+		if check.Enabled != nil {
+			enabled = *check.Enabled
+		}
 		normalized = append(normalized, map[string]any{"name": name, "type": check.Type, "target": target,
-			"port": port, "notify": notify})
+			"port": port, "notify": notify, "enabled": enabled})
 	}
 	d.store.mu.Lock()
 	defer d.store.mu.Unlock()
