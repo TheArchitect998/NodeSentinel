@@ -62,6 +62,44 @@ repository and published at **https://nodesentinel.de/en/docs/**.
 - [Configuration](https://nodesentinel.de/en/docs/configuration/)
 - [Reverse proxy and HTTPS](https://nodesentinel.de/en/docs/reverse-proxy/)
 
+## Daily Reachability Reports
+
+When daily reports are enabled, NodeSentinel sends a separate summary for active
+reachability checks once per local calendar day. It includes recorded versus
+expected probes, success counts, availability, average response time, and recent
+or ongoing outages. Disabled and removed checks are excluded. Notification text
+currently follows the existing German daily-report format.
+
+## Process Monitoring and Backups
+
+The agent can monitor explicitly selected host processes in addition to
+containers. Set `NODESENTINEL_MONITORED_PROCESSES` to comma-separated
+`service=process|process` entries, using exact Linux process names; for example:
+
+```text
+duplicati=duplicati-server,nextcloud=php-fpm|apache2
+```
+
+For the Docker agent, set `HOST_PROC=/host/proc`. The provided agent Compose
+file already mounts host `/proc` read-only. Process monitoring is opt-in and
+requires no additional capabilities. CPU, memory, process count, and running
+state are shown on the dashboard; CPU and memory history is retained for 30
+days.
+
+The dashboard creates a backup at startup and once per day, retaining the
+latest seven archives in `$STATE_DIR/backups` (default
+`/opt/nodesentinel/state/backups`). You can also create or download a backup
+from **Settings**. A restore is validated and scheduled for the next NodeSentinel
+start so open SQLite databases are never replaced while in use. Backups include
+settings and notification credentials; archives are not encrypted, so protect
+the state directory and any downloaded copies accordingly.
+
+## Development Checks
+
+Run the Go tests with `go test ./...`. Browser regression tests use Playwright:
+run `npm ci`, install Chromium with `npx playwright install chromium`, then run
+`npm run test:browser`.
+
 ## How NodeSentinel Is Made
 
 AI coding assistants contribute to NodeSentinel's code, tests, and

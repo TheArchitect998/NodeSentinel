@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +48,10 @@ var (
 	checkTypes        = map[string]bool{"ping": true, "http": true, "tcp": true, "dns": true}
 	providers         = []string{"telegram", "discord", "ntfy", "pushover", "email", "webhook", "gotify"}
 	editableProviders = map[string]bool{"discord": true, "ntfy": true, "pushover": true, "email": true, "webhook": true, "gotify": true}
-	historyBuckets    = map[int]int{1: 60, 24: 300, 168: 3600, 720: 14400}
+	historyBuckets    = map[int]int{
+		1: 60, 3: 60, 6: 120, 9: 180, 12: 240, 15: 300, 18: 360,
+		21: 420, 24: 300, 48: 600, 168: 3600, 336: 7200, 720: 14400,
+	}
 )
 
 type agentConfig struct {
@@ -85,6 +89,7 @@ type dashboard struct {
 	providerLocks map[string]*sync.Mutex
 	checkStatus   map[string]map[string]any
 	checkFailures map[string]int
+	checkIdentity map[string]string
 	hardwareCheck map[string]time.Time
 	pushAgents    map[string]*pushSession
 	background    sync.WaitGroup
@@ -218,7 +223,7 @@ func newDashboard(store *dashboardStore, cfg dashboardConfig) *dashboard {
 		sessions:     make(map[string]time.Time), loginAttempts: make(map[string][]time.Time),
 		providerState: make(map[string]providerFailure), checkStatus: make(map[string]map[string]any),
 		providerLocks: make(map[string]*sync.Mutex),
-		checkFailures: make(map[string]int), hardwareCheck: make(map[string]time.Time),
+		checkFailures: make(map[string]int), checkIdentity: make(map[string]string), hardwareCheck: make(map[string]time.Time),
 		pushAgents: make(map[string]*pushSession),
 	}
 }
@@ -233,6 +238,9 @@ func openDashboardStoreAt(directory string) (*dashboardStore, error) {
 	}
 	if err := os.Chmod(directory, 0700); err != nil {
 		return nil, fmt.Errorf("protect dashboard state directory: %w", err)
+	}
+	if err := applyPendingBackupRestore(directory); err != nil {
+		return nil, fmt.Errorf("apply pending backup restore: %w", err)
 	}
 	db, err := openSQLite(filepath.Join(directory, "metrics.sqlite3"))
 	if err != nil {
@@ -259,6 +267,10 @@ func openDashboardStoreAt(directory string) (*dashboardStore, error) {
 	if err := migrateNotificationProviderState(monitorDB); err != nil {
 		store.close()
 		return nil, fmt.Errorf("migrate notification state: %w", err)
+	}
+	if err := migrateTemperatureSensorAlertState(monitorDB); err != nil {
+		store.close()
+		return nil, fmt.Errorf("migrate temperature alert state: %w", err)
 	}
 	return store, nil
 }
@@ -289,6 +301,14 @@ var metricSchemaStatements = []string{
 		host TEXT NOT NULL, container TEXT NOT NULL, time INTEGER NOT NULL,
 		cpu REAL, ram REAL, rx REAL, tx REAL, PRIMARY KEY(host, container, time))`,
 	`CREATE INDEX IF NOT EXISTS container_metrics_time ON container_metrics(time)`,
+	`CREATE TABLE IF NOT EXISTS temperature_metrics (
+		host TEXT NOT NULL, sensor TEXT NOT NULL, name TEXT NOT NULL, time INTEGER NOT NULL, temperature REAL NOT NULL,
+		PRIMARY KEY(host, sensor, time))`,
+	`CREATE INDEX IF NOT EXISTS temperature_metrics_time ON temperature_metrics(time)`,
+	`CREATE TABLE IF NOT EXISTS service_metrics (
+		host TEXT NOT NULL, service TEXT NOT NULL, time INTEGER NOT NULL, cpu REAL, ram_bytes INTEGER,
+		process_count INTEGER NOT NULL, running INTEGER NOT NULL, PRIMARY KEY(host, service, time))`,
+	`CREATE INDEX IF NOT EXISTS service_metrics_time ON service_metrics(time)`,
 }
 
 var monitoringSchemaStatements = []string{
@@ -298,7 +318,17 @@ var monitoringSchemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS temperatures (host TEXT PRIMARY KEY, above INTEGER, last_sent REAL)`,
 	`CREATE TABLE IF NOT EXISTS reports (host TEXT, day TEXT, PRIMARY KEY(host, day))`,
 	`CREATE TABLE IF NOT EXISTS provider_temperatures (host TEXT, provider TEXT, above INTEGER, last_sent REAL, PRIMARY KEY(host, provider))`,
+	`CREATE TABLE IF NOT EXISTS provider_sensor_temperatures (
+		host TEXT NOT NULL, sensor TEXT NOT NULL, provider TEXT NOT NULL, above INTEGER NOT NULL,
+		above_since INTEGER, below_since INTEGER, last_sent INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY(host, sensor, provider))`,
 	`CREATE TABLE IF NOT EXISTS provider_reports (host TEXT, provider TEXT, day TEXT, PRIMARY KEY(host, provider, day))`,
+	`CREATE TABLE IF NOT EXISTS provider_check_reports (provider TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(provider, day))`,
+	`CREATE TABLE IF NOT EXISTS check_results (
+		name TEXT NOT NULL, type TEXT NOT NULL, target TEXT NOT NULL, time INTEGER NOT NULL,
+		success INTEGER NOT NULL, down INTEGER NOT NULL, latency_ms REAL, error TEXT,
+		PRIMARY KEY(name, type, target, time))`,
+	`CREATE INDEX IF NOT EXISTS check_results_time ON check_results(time)`,
 	`CREATE TABLE IF NOT EXISTS provider_hardware (host TEXT, provider TEXT, issues TEXT, last_sent REAL, PRIMARY KEY(host, provider))`,
 	`CREATE TABLE IF NOT EXISTS provider_checks (name TEXT, provider TEXT, down INTEGER, PRIMARY KEY(name, provider))`,
 	`CREATE TABLE IF NOT EXISTS notification_cursors (host TEXT, provider TEXT, kind TEXT, until_time INTEGER NOT NULL, PRIMARY KEY(host, provider, kind))`,
@@ -327,6 +357,35 @@ func migrateNotificationProviderState(db *sql.DB) error {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO migrations VALUES (?)`, "notification_providers"); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+func migrateTemperatureSensorAlertState(db *sql.DB) error {
+	const migrationName = "temperature_sensor_alerts"
+	var exists int
+	err := db.QueryRow(`SELECT 1 FROM migrations WHERE name=?`, migrationName).Scan(&exists)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO provider_sensor_temperatures
+		(host, sensor, provider, above, above_since, below_since, last_sent)
+		SELECT host, '__aggregate__', provider, above,
+			CASE WHEN above <> 0 THEN CAST(last_sent AS INTEGER) END, NULL, CAST(last_sent AS INTEGER)
+		FROM provider_temperatures`); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO migrations VALUES (?)`, migrationName); err != nil {
 		tx.Rollback()
 		return err
 	}
@@ -415,9 +474,15 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("POST /api/notifications/{provider}/test", d.testProvider)
 	mux.HandleFunc("GET /api/monitoring", d.getMonitoring)
 	mux.HandleFunc("PUT /api/monitoring", d.setMonitoring)
+	mux.HandleFunc("GET /api/backups", d.listBackups)
+	mux.HandleFunc("POST /api/backups", d.createBackupHandler)
+	mux.HandleFunc("POST /api/backups/restore", d.scheduleBackupRestore)
+	mux.HandleFunc("GET /api/backups/{id}", d.downloadBackup)
 	mux.HandleFunc("GET /api/dashboard", d.getDashboard)
 	mux.HandleFunc("GET /api/history", d.history)
 	mux.HandleFunc("GET /api/history/containers", d.containerHistory)
+	mux.HandleFunc("GET /api/history/services", d.serviceHistory)
+	mux.HandleFunc("GET /api/events", d.getEvents)
 	mux.HandleFunc("GET /api/checks", d.getChecks)
 	mux.HandleFunc("PUT /api/checks", d.setChecks)
 	mux.HandleFunc("GET /api/agent/connect", d.connectAgent)
@@ -911,6 +976,26 @@ func (d *dashboard) setProvider(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+type sensorAlertInput struct {
+	Enabled           *bool    `json:"enabled"`
+	Threshold         *float64 `json:"threshold"`
+	RecoveryThreshold *float64 `json:"recovery_threshold"`
+	MinimumDuration   *int     `json:"minimum_duration_seconds"`
+	RecoveryDuration  *int     `json:"recovery_duration_seconds"`
+}
+
+func validSensorIdentifier(value string) bool {
+	if value == "" || len(value) > 128 || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, char := range value {
+		if unicode.IsControl(char) {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *dashboard) getMonitoring(w http.ResponseWriter, r *http.Request) {
 	all, err := d.store.readSettings()
 	if err != nil {
@@ -920,25 +1005,79 @@ func (d *dashboard) getMonitoring(w http.ResponseWriter, r *http.Request) {
 	saved := objectAt(all, "monitoring")
 	thresholds := map[string]float64{}
 	oldThresholds := objectAt(saved, "thresholds")
+	sensorSettings := make(map[string][]map[string]any, len(d.agents))
 	for name := range d.agents {
 		thresholds[name] = floatValue(oldThresholds[name], 45)
+		sensorSettings[name] = []map[string]any{}
 	}
+	rows, err := d.store.db.Query(`SELECT host, sensor, name FROM temperature_metrics
+		WHERE time >= ? GROUP BY host, sensor, name ORDER BY host, name, sensor`, time.Now().AddDate(0, 0, -30).Unix())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read temperature sensors")
+		return
+	}
+	storedSettings := objectAt(saved, "sensor_settings")
+	for rows.Next() {
+		var hostName, sensorID, sensorName string
+		if err := rows.Scan(&hostName, &sensorID, &sensorName); err != nil {
+			rows.Close()
+			writeError(w, http.StatusInternalServerError, "Cannot read temperature sensors")
+			return
+		}
+		if _, exists := sensorSettings[hostName]; !exists {
+			continue
+		}
+		hostSettings := objectAt(storedSettings, hostName)
+		configured, exists := hostSettings[sensorID]
+		sensorConfig := objectAt(map[string]any{"value": configured}, "value")
+		enabled := true
+		if exists {
+			enabled = boolValue(sensorConfig["enabled"])
+		}
+		threshold := floatValue(sensorConfig["threshold"], thresholds[hostName])
+		recoveryThreshold := floatValue(sensorConfig["recovery_threshold"], math.Max(-50, threshold-2))
+		sensorSettings[hostName] = append(sensorSettings[hostName], map[string]any{
+			"id": sensorID, "name": sensorName, "enabled": enabled, "threshold": threshold,
+			"recovery_threshold":        recoveryThreshold,
+			"minimum_duration_seconds":  intValue(sensorConfig["minimum_duration_seconds"], intValue(saved["minimum_duration_seconds"], 300)),
+			"recovery_duration_seconds": intValue(sensorConfig["recovery_duration_seconds"], intValue(saved["recovery_duration_seconds"], 300)),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		writeError(w, http.StatusInternalServerError, "Cannot read temperature sensors")
+		return
+	}
+	rows.Close()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"temperature_enabled": boolValue(saved["temperature_enabled"]),
-		"hardware_enabled":    boolValue(saved["hardware_enabled"]),
-		"daily_report":        boolValue(saved["daily_report"]),
-		"daily_report_time":   orDefault(stringValue(saved["daily_report_time"]), "12:00"),
-		"thresholds":          thresholds,
+		"temperature_enabled":  boolValue(saved["temperature_enabled"]),
+		"hardware_enabled":     boolValue(saved["hardware_enabled"]),
+		"daily_report":         boolValue(saved["daily_report"]),
+		"daily_report_time":    orDefault(stringValue(saved["daily_report_time"]), "12:00"),
+		"event_retention_days": intValue(saved["event_retention_days"], 30),
+		"thresholds":           thresholds, "sensor_settings": sensorSettings,
+		"minimum_duration_seconds":  intValue(saved["minimum_duration_seconds"], 300),
+		"recovery_duration_seconds": intValue(saved["recovery_duration_seconds"], 300),
+		"baseline_enabled":          boolValue(saved["baseline_enabled"]),
+		"baseline_hours":            intValue(saved["baseline_hours"], 24),
+		"baseline_minimum_delta":    floatValue(saved["baseline_minimum_delta"], 5),
 	})
 }
 
 func (d *dashboard) setMonitoring(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		TemperatureEnabled bool               `json:"temperature_enabled"`
-		HardwareEnabled    bool               `json:"hardware_enabled"`
-		DailyReport        bool               `json:"daily_report"`
-		DailyReportTime    *string            `json:"daily_report_time"`
-		Thresholds         map[string]float64 `json:"thresholds"`
+		TemperatureEnabled      bool                                   `json:"temperature_enabled"`
+		HardwareEnabled         bool                                   `json:"hardware_enabled"`
+		DailyReport             bool                                   `json:"daily_report"`
+		DailyReportTime         *string                                `json:"daily_report_time"`
+		EventRetentionDays      *int                                   `json:"event_retention_days"`
+		Thresholds              map[string]float64                     `json:"thresholds"`
+		SensorSettings          map[string]map[string]sensorAlertInput `json:"sensor_settings"`
+		MinimumDurationSeconds  *int                                   `json:"minimum_duration_seconds"`
+		RecoveryDurationSeconds *int                                   `json:"recovery_duration_seconds"`
+		BaselineEnabled         *bool                                  `json:"baseline_enabled"`
+		BaselineHours           *int                                   `json:"baseline_hours"`
+		BaselineMinimumDelta    *float64                               `json:"baseline_minimum_delta"`
 	}
 	if !decodeBody(w, r, &input) {
 		return
@@ -947,10 +1086,47 @@ func (d *dashboard) setMonitoring(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid daily report time (HH:MM)")
 		return
 	}
+	if input.EventRetentionDays != nil && (*input.EventRetentionDays < 1 || *input.EventRetentionDays > 3650) {
+		writeError(w, http.StatusBadRequest, "Event retention must be between 1 and 3650 days")
+		return
+	}
+	if input.MinimumDurationSeconds != nil && (*input.MinimumDurationSeconds < 0 || *input.MinimumDurationSeconds > 3600) {
+		writeError(w, http.StatusBadRequest, "Minimum alert duration must be between 0 and 3600 seconds")
+		return
+	}
+	if input.RecoveryDurationSeconds != nil && (*input.RecoveryDurationSeconds < 1 || *input.RecoveryDurationSeconds > 3600) {
+		writeError(w, http.StatusBadRequest, "Recovery duration must be between 1 and 3600 seconds")
+		return
+	}
+	if input.BaselineHours != nil && (*input.BaselineHours < 1 || *input.BaselineHours > 168) {
+		writeError(w, http.StatusBadRequest, "Baseline period must be between 1 and 168 hours")
+		return
+	}
+	if input.BaselineMinimumDelta != nil && (math.IsNaN(*input.BaselineMinimumDelta) ||
+		math.IsInf(*input.BaselineMinimumDelta, 0) || *input.BaselineMinimumDelta < 0 || *input.BaselineMinimumDelta > 100) {
+		writeError(w, http.StatusBadRequest, "Baseline deviation must be between 0 and 100 °C")
+		return
+	}
 	for name, threshold := range input.Thresholds {
 		if _, exists := d.agents[name]; !exists || math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold < -50 || threshold > 150 {
 			writeError(w, http.StatusBadRequest, "Invalid host or temperature threshold (-50 to 150 °C)")
 			return
+		}
+	}
+	for hostName, sensors := range input.SensorSettings {
+		if _, exists := d.agents[hostName]; !exists {
+			writeError(w, http.StatusBadRequest, "Invalid temperature sensor host")
+			return
+		}
+		for sensorID, sensor := range sensors {
+			if !validSensorIdentifier(sensorID) ||
+				sensor.Threshold != nil && (math.IsNaN(*sensor.Threshold) || math.IsInf(*sensor.Threshold, 0) || *sensor.Threshold < -50 || *sensor.Threshold > 150) ||
+				sensor.RecoveryThreshold != nil && (math.IsNaN(*sensor.RecoveryThreshold) || math.IsInf(*sensor.RecoveryThreshold, 0) || *sensor.RecoveryThreshold < -50 || *sensor.RecoveryThreshold > 150) ||
+				sensor.MinimumDuration != nil && (*sensor.MinimumDuration < 0 || *sensor.MinimumDuration > 3600) ||
+				sensor.RecoveryDuration != nil && (*sensor.RecoveryDuration < 1 || *sensor.RecoveryDuration > 3600) {
+				writeError(w, http.StatusBadRequest, "Invalid temperature sensor settings")
+				return
+			}
 		}
 	}
 	d.store.mu.Lock()
@@ -985,17 +1161,81 @@ func (d *dashboard) setMonitoring(w http.ResponseWriter, r *http.Request) {
 	if reportTime == "" {
 		reportTime = "12:00"
 	}
-	if input.Thresholds == nil {
-		input.Thresholds = map[string]float64{}
+	retentionDays := intValue(old["event_retention_days"], 30)
+	if input.EventRetentionDays != nil {
+		retentionDays = *input.EventRetentionDays
 	}
-	thresholds := map[string]any{}
+	thresholds := cloneMap(objectAt(old, "thresholds"))
 	for name, value := range input.Thresholds {
 		thresholds[name] = value
 	}
+	minimumDuration := intValue(old["minimum_duration_seconds"], 300)
+	if input.MinimumDurationSeconds != nil {
+		minimumDuration = *input.MinimumDurationSeconds
+	}
+	recoveryDuration := intValue(old["recovery_duration_seconds"], 300)
+	if input.RecoveryDurationSeconds != nil {
+		recoveryDuration = *input.RecoveryDurationSeconds
+	}
+	baselineEnabled := boolValue(old["baseline_enabled"])
+	if input.BaselineEnabled != nil {
+		baselineEnabled = *input.BaselineEnabled
+	}
+	baselineHours := intValue(old["baseline_hours"], 24)
+	if input.BaselineHours != nil {
+		baselineHours = *input.BaselineHours
+	}
+	baselineMinimumDelta := floatValue(old["baseline_minimum_delta"], 5)
+	if input.BaselineMinimumDelta != nil {
+		baselineMinimumDelta = *input.BaselineMinimumDelta
+	}
+	sensorSettings := cloneMap(objectAt(old, "sensor_settings"))
+	for hostName, sensors := range input.SensorSettings {
+		hostSettings := cloneMap(objectAt(sensorSettings, hostName))
+		for sensorID, sensor := range sensors {
+			previous := objectAt(hostSettings, sensorID)
+			threshold := floatValue(previous["threshold"], floatValue(thresholds[hostName], 45))
+			if sensor.Threshold != nil {
+				threshold = *sensor.Threshold
+			}
+			recoveryThreshold := floatValue(previous["recovery_threshold"], math.Max(-50, threshold-2))
+			if sensor.RecoveryThreshold != nil {
+				recoveryThreshold = *sensor.RecoveryThreshold
+			}
+			if recoveryThreshold > threshold {
+				writeError(w, http.StatusBadRequest, "Recovery threshold must not exceed the alert threshold")
+				return
+			}
+			enabled := true
+			if previousEnabled, exists := previous["enabled"]; exists {
+				enabled = boolValue(previousEnabled)
+			}
+			if sensor.Enabled != nil {
+				enabled = *sensor.Enabled
+			}
+			minimumDuration := intValue(previous["minimum_duration_seconds"], minimumDuration)
+			if sensor.MinimumDuration != nil {
+				minimumDuration = *sensor.MinimumDuration
+			}
+			recoveryDuration := intValue(previous["recovery_duration_seconds"], recoveryDuration)
+			if sensor.RecoveryDuration != nil {
+				recoveryDuration = *sensor.RecoveryDuration
+			}
+			hostSettings[sensorID] = map[string]any{
+				"enabled": enabled, "threshold": threshold, "recovery_threshold": recoveryThreshold,
+				"minimum_duration_seconds": minimumDuration, "recovery_duration_seconds": recoveryDuration,
+			}
+		}
+		sensorSettings[hostName] = hostSettings
+	}
 	settings["monitoring"] = map[string]any{
 		"temperature_enabled": input.TemperatureEnabled, "hardware_enabled": input.HardwareEnabled,
-		"daily_report": input.DailyReport, "daily_report_time": reportTime, "thresholds": thresholds,
-		"report_started_at": reportStarted, "temperature_started_at": temperatureStarted,
+		"daily_report": input.DailyReport, "daily_report_time": reportTime, "event_retention_days": retentionDays,
+		"thresholds": thresholds, "sensor_settings": sensorSettings,
+		"minimum_duration_seconds": minimumDuration, "recovery_duration_seconds": recoveryDuration,
+		"baseline_enabled": baselineEnabled, "baseline_hours": baselineHours,
+		"baseline_minimum_delta": baselineMinimumDelta,
+		"report_started_at":      reportStarted, "temperature_started_at": temperatureStarted,
 		"hardware_started_at": hardwareStarted,
 	}
 	if err := d.store.writeSettings(settings); err != nil {
@@ -1006,11 +1246,12 @@ func (d *dashboard) setMonitoring(w http.ResponseWriter, r *http.Request) {
 }
 
 type checkInput struct {
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Target string `json:"target"`
-	Port   *int   `json:"port"`
-	Notify *bool  `json:"notify"`
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Target  string `json:"target"`
+	Port    *int   `json:"port"`
+	Notify  *bool  `json:"notify"`
+	Enabled *bool  `json:"enabled"`
 }
 
 func (d *dashboard) getChecks(w http.ResponseWriter, r *http.Request) {
@@ -1084,8 +1325,12 @@ func (d *dashboard) setChecks(w http.ResponseWriter, r *http.Request) {
 		if check.Notify != nil {
 			notify = *check.Notify
 		}
+		enabled := true
+		if check.Enabled != nil {
+			enabled = *check.Enabled
+		}
 		normalized = append(normalized, map[string]any{"name": name, "type": check.Type, "target": target,
-			"port": port, "notify": notify})
+			"port": port, "notify": notify, "enabled": enabled})
 	}
 	d.store.mu.Lock()
 	defer d.store.mu.Unlock()
@@ -1312,6 +1557,178 @@ func (d *dashboard) containerHistory(w http.ResponseWriter, r *http.Request) {
 	d.historyData(w, r, true)
 }
 
+func (d *dashboard) serviceHistory(w http.ResponseWriter, r *http.Request) {
+	hostName := r.URL.Query().Get("host")
+	if _, ok := d.agents[hostName]; !ok {
+		writeError(w, http.StatusNotFound, "Unknown host")
+		return
+	}
+	hours, err := strconv.Atoi(orDefault(r.URL.Query().Get("hours"), "24"))
+	if err != nil {
+		hours = 0
+	}
+	bucketSize, valid := historyBuckets[hours]
+	if !valid {
+		writeError(w, http.StatusBadRequest, "Invalid history range")
+		return
+	}
+	end := time.Now().Unix()/60*60 + 60
+	start := end - int64(hours*3600)
+	rows, err := d.store.db.Query(`SELECT service, (time / ?) * ? AS bucket, AVG(cpu), AVG(ram_bytes),
+		AVG(process_count), MAX(running), COUNT(cpu), COUNT(ram_bytes)
+		FROM service_metrics WHERE host=? AND time>=? AND time<? GROUP BY service, bucket ORDER BY service, bucket`,
+		bucketSize, bucketSize, hostName, start, end)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read process history")
+		return
+	}
+	type serviceBucket struct {
+		cpu, ram, count sql.NullFloat64
+		running         int
+		cpuCount        int64
+		ramCount        int64
+	}
+	grouped := map[string]map[int64]serviceBucket{}
+	for rows.Next() {
+		var name string
+		var bucket int64
+		var value serviceBucket
+		if err := rows.Scan(&name, &bucket, &value.cpu, &value.ram, &value.count, &value.running,
+			&value.cpuCount, &value.ramCount); err != nil {
+			rows.Close()
+			writeError(w, http.StatusInternalServerError, "Cannot read process history")
+			return
+		}
+		if grouped[name] == nil {
+			grouped[name] = map[int64]serviceBucket{}
+		}
+		grouped[name][bucket] = value
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		writeError(w, http.StatusInternalServerError, "Cannot read process history")
+		return
+	}
+	if err := rows.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read process history")
+		return
+	}
+	first := start / int64(bucketSize) * int64(bucketSize)
+	services := make(map[string][]map[string]any, len(grouped))
+	for name, buckets := range grouped {
+		for bucket := first; bucket < end; bucket += int64(bucketSize) {
+			value := buckets[bucket]
+			expected := (min(bucket+int64(bucketSize), end) - max(bucket, start)) / 60
+			services[name] = append(services[name], map[string]any{
+				"time": max(bucket, start), "cpu": nullFloat(value.cpu), "ram_bytes": nullFloat(value.ram),
+				"process_count": nullFloat(value.count), "running": value.running != 0,
+				"missing": map[string]bool{"cpu": value.cpuCount < expected, "ram": value.ramCount < expected},
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"host": hostName, "hours": hours,
+		"bucket_seconds": bucketSize, "services": services})
+}
+
+func (d *dashboard) getEvents(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().Unix()
+	hours, err := strconv.Atoi(orDefault(r.URL.Query().Get("hours"), "24"))
+	if err != nil || historyBuckets[hours] == 0 {
+		writeError(w, http.StatusBadRequest, "Invalid event range")
+		return
+	}
+	hostFilter := r.URL.Query().Get("host")
+	hosts := make([]string, 0, len(d.agents))
+	if hostFilter != "" {
+		if _, exists := d.agents[hostFilter]; !exists {
+			writeError(w, http.StatusNotFound, "Unknown host")
+			return
+		}
+		hosts = append(hosts, hostFilter)
+	} else {
+		for name := range d.agents {
+			hosts = append(hosts, name)
+		}
+		sort.Strings(hosts)
+	}
+	kinds := []string{"ssh_login", "ssh_logout", "fail2ban", "docker"}
+	if selected := r.URL.Query().Get("type"); selected != "" && selected != "all" {
+		if !eventTypes[selected] {
+			writeError(w, http.StatusBadRequest, "Invalid event type")
+			return
+		}
+		kinds = []string{selected}
+	}
+	query := url.Values{
+		"since":   {strconv.FormatInt(now-int64(hours)*3600, 10)},
+		"until":   {strconv.FormatInt(now, 10)},
+		"types":   kinds,
+		"details": {"true"},
+	}
+	type result struct {
+		host   string
+		events []map[string]any
+		err    error
+	}
+	results := make(chan result, len(hosts))
+	var workers sync.WaitGroup
+	for _, name := range hosts {
+		item := d.agents[name]
+		workers.Add(1)
+		go func(name string, item agentConfig) {
+			defer workers.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+			defer cancel()
+			response, err := d.agentRequestWithQuery(ctx, name, item, "/api/events", query)
+			if err != nil {
+				results <- result{host: name, err: err}
+				return
+			}
+			defer response.Body.Close()
+			if response.StatusCode < 200 || response.StatusCode >= 300 {
+				results <- result{host: name, err: fmt.Errorf("agent returned HTTP %d", response.StatusCode)}
+				return
+			}
+			var payload struct {
+				Events []map[string]any `json:"events"`
+			}
+			if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&payload); err != nil || payload.Events == nil {
+				if err == nil {
+					err = errors.New("agent response has no event list")
+				}
+				results <- result{host: name, err: err}
+				return
+			}
+			found := make([]map[string]any, 0, len(payload.Events))
+			for _, event := range payload.Events {
+				timestamp, valid := finiteNumber(event["timestamp"])
+				kind := stringValue(event["type"])
+				if !valid || timestamp < float64(now-int64(hours)*3600) || timestamp >= float64(now) ||
+					!eventTypes[kind] || !slices.Contains(kinds, kind) {
+					continue
+				}
+				event["host"] = name
+				found = append(found, event)
+			}
+			results <- result{host: name, events: found}
+		}(name, item)
+	}
+	workers.Wait()
+	close(results)
+	events := []map[string]any{}
+	errorsByHost := map[string]string{}
+	for item := range results {
+		events = append(events, item.events...)
+		if item.err != nil {
+			errorsByHost[item.host] = notificationError(item.err)
+		}
+	}
+	sort.Slice(events, func(i, j int) bool {
+		return floatValue(events[i]["timestamp"], 0) > floatValue(events[j]["timestamp"], 0)
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"hours": hours, "events": events, "errors": errorsByHost})
+}
+
 func (d *dashboard) historyData(w http.ResponseWriter, r *http.Request, containers bool) {
 	hostName := r.URL.Query().Get("host")
 	if _, ok := d.agents[hostName]; !ok {
@@ -1363,6 +1780,10 @@ func (d *dashboard) historyData(w http.ResponseWriter, r *http.Request, containe
 		writeError(w, http.StatusInternalServerError, "Cannot read metric history")
 		return
 	}
+	if err := rows.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read metric history")
+		return
+	}
 	first := start / int64(bucketSize) * int64(bucketSize)
 	points := []map[string]any{}
 	for bucket := first; bucket < end; bucket += int64(bucketSize) {
@@ -1376,11 +1797,74 @@ func (d *dashboard) historyData(w http.ResponseWriter, r *http.Request, containe
 				"disk": int64(value.diskCount) < expected, "temperature": int64(value.temperatureCount) < expected},
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"host": hostName, "hours": hours, "bucket_seconds": bucketSize, "points": points})
+	sensorRows, err := d.store.db.Query(`SELECT sensor, name, (time / ?) * ? AS bucket, AVG(temperature), COUNT(*)
+		FROM temperature_metrics WHERE host=? AND time>=? AND time<? GROUP BY sensor, bucket ORDER BY name, sensor, bucket`,
+		bucketSize, bucketSize, hostName, start, end)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read temperature history")
+		return
+	}
+	type temperatureBucket struct {
+		value sql.NullFloat64
+		count int64
+	}
+	type sensorHistory struct {
+		name    string
+		buckets map[int64]temperatureBucket
+	}
+	sensorHistories := map[string]*sensorHistory{}
+	for sensorRows.Next() {
+		var id, name string
+		var bucket int64
+		var value sql.NullFloat64
+		var count int64
+		if err := sensorRows.Scan(&id, &name, &bucket, &value, &count); err != nil {
+			sensorRows.Close()
+			writeError(w, http.StatusInternalServerError, "Cannot read temperature history")
+			return
+		}
+		entry := sensorHistories[id]
+		if entry == nil {
+			entry = &sensorHistory{name: name, buckets: map[int64]temperatureBucket{}}
+			sensorHistories[id] = entry
+		}
+		entry.buckets[bucket] = temperatureBucket{value: value, count: count}
+	}
+	if err := sensorRows.Err(); err != nil {
+		sensorRows.Close()
+		writeError(w, http.StatusInternalServerError, "Cannot read temperature history")
+		return
+	}
+	if err := sensorRows.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read temperature history")
+		return
+	}
+	sensorIDs := make([]string, 0, len(sensorHistories))
+	for id := range sensorHistories {
+		sensorIDs = append(sensorIDs, id)
+	}
+	sort.Strings(sensorIDs)
+	sensors := make([]map[string]any, 0, len(sensorIDs))
+	for _, id := range sensorIDs {
+		entry := sensorHistories[id]
+		sensorPoints := make([]map[string]any, 0, len(points))
+		for bucket := first; bucket < end; bucket += int64(bucketSize) {
+			value := entry.buckets[bucket]
+			expected := (min(bucket+int64(bucketSize), end) - max(bucket, start)) / 60
+			sensorPoints = append(sensorPoints, map[string]any{
+				"time": max(bucket, start), "temperature": nullFloat(value.value), "missing": value.count < expected,
+			})
+		}
+		sensors = append(sensors, map[string]any{"id": id, "name": entry.name,
+			"label": temperatureSensorLabel(entry.name), "points": sensorPoints})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"host": hostName, "hours": hours, "bucket_seconds": bucketSize,
+		"points": points, "sensors": sensors})
 }
 
 func (d *dashboard) containerHistoryData(w http.ResponseWriter, hostName string, hours, bucketSize int, start, end int64) {
-	rows, err := d.store.db.Query(`SELECT container, (time / ?) * ? AS bucket, AVG(cpu), AVG(ram), AVG(rx), AVG(tx)
+	rows, err := d.store.db.Query(`SELECT container, (time / ?) * ? AS bucket, AVG(cpu), AVG(ram), AVG(rx), AVG(tx),
+		COUNT(cpu), COUNT(ram), COUNT(rx), COUNT(tx)
 		FROM container_metrics WHERE host=? AND time>=? AND time<? GROUP BY container, bucket ORDER BY container, bucket`,
 		bucketSize, bucketSize, hostName, start, end)
 	if err != nil {
@@ -1388,23 +1872,52 @@ func (d *dashboard) containerHistoryData(w http.ResponseWriter, hostName string,
 		return
 	}
 	defer rows.Close()
-	containers := map[string][]map[string]any{}
+	type containerBucket struct {
+		cpu, ram, rx, tx                     sql.NullFloat64
+		cpuCount, ramCount, rxCount, txCount int64
+	}
+	grouped := map[string]map[int64]containerBucket{}
 	for rows.Next() {
 		var name string
 		var bucket int64
 		var cpu, ram, rx, tx sql.NullFloat64
-		if err := rows.Scan(&name, &bucket, &cpu, &ram, &rx, &tx); err != nil {
+		var cpuCount, ramCount, rxCount, txCount int64
+		if err := rows.Scan(&name, &bucket, &cpu, &ram, &rx, &tx, &cpuCount, &ramCount, &rxCount, &txCount); err != nil {
 			writeError(w, http.StatusInternalServerError, "Cannot read container history")
 			return
 		}
-		containers[name] = append(containers[name], map[string]any{
-			"time": max(bucket, start), "cpu": nullFloat(cpu), "ram": nullFloat(ram),
-			"rx": nullFloat(rx), "tx": nullFloat(tx),
-		})
+		if grouped[name] == nil {
+			grouped[name] = map[int64]containerBucket{}
+		}
+		grouped[name][bucket] = containerBucket{cpu: cpu, ram: ram, rx: rx, tx: tx,
+			cpuCount: cpuCount, ramCount: ramCount, rxCount: rxCount, txCount: txCount}
 	}
 	if err := rows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, "Cannot read container history")
 		return
+	}
+	if err := rows.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot read container history")
+		return
+	}
+	first := start / int64(bucketSize) * int64(bucketSize)
+	names := make([]string, 0, len(grouped))
+	for name := range grouped {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	containers := make(map[string][]map[string]any, len(names))
+	for _, name := range names {
+		for bucket := first; bucket < end; bucket += int64(bucketSize) {
+			value := grouped[name][bucket]
+			expected := (min(bucket+int64(bucketSize), end) - max(bucket, start)) / 60
+			containers[name] = append(containers[name], map[string]any{
+				"time": max(bucket, start), "cpu": nullFloat(value.cpu), "ram": nullFloat(value.ram),
+				"rx": nullFloat(value.rx), "tx": nullFloat(value.tx),
+				"missing": map[string]bool{"cpu": value.cpuCount < expected, "ram": value.ramCount < expected,
+					"rx": value.rxCount < expected, "tx": value.txCount < expected},
+			})
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"host": hostName, "hours": hours,
 		"bucket_seconds": bucketSize, "containers": containers})
@@ -1452,6 +1965,50 @@ func (d *dashboard) collectHistory(ctx context.Context, now time.Time) error {
 			item.host, slot, cpu, ram, storage, temperature); err != nil {
 			return err
 		}
+		if sensors, ok := item.data["temperature_sensors"].([]any); ok {
+			for _, rawSensor := range sensors {
+				sensor, ok := rawSensor.(map[string]any)
+				if !ok {
+					continue
+				}
+				id, name := stringValue(sensor["id"]), stringValue(sensor["name"])
+				value, valid := finiteNumber(sensor["temperature_c"])
+				if !valid || id == "" || name == "" || len(id) > 128 || len(name) > 128 ||
+					value < -100 || value > 250 {
+					continue
+				}
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO temperature_metrics VALUES (?, ?, ?, ?, ?)`,
+					item.host, id, name, slot, value); err != nil {
+					return err
+				}
+			}
+		}
+		serviceStats := objectAt(item.data, "services")
+		serviceTargets, ok := serviceStats["targets"].([]any)
+		if boolValue(serviceStats["available"]) && ok {
+			for _, raw := range serviceTargets {
+				service, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				name := stringValue(service["name"])
+				cpu := nonnegativeMetricValue(service["cpu_percent"])
+				ram, ramValid := finiteNumber(service["ram_bytes"])
+				count, countValid := finiteNumber(service["process_count"])
+				if !validCLIName.MatchString(name) || cpu == nil || !ramValid || ram < 0 ||
+					ram > math.MaxInt64 || !countValid || count < 0 || count > 100000 {
+					continue
+				}
+				running := 0
+				if stringValue(service["status"]) == "running" {
+					running = 1
+				}
+				if _, err := tx.Exec(`INSERT OR REPLACE INTO service_metrics VALUES (?, ?, ?, ?, ?, ?, ?)`,
+					item.host, name, slot, cpu, int64(ram), int64(count), running); err != nil {
+					return err
+				}
+			}
+		}
 		stats := objectAt(item.data, "docker_stats")
 		containers, ok := stats["containers"].([]any)
 		if !boolValue(stats["available"]) || !ok {
@@ -1478,6 +2035,12 @@ func (d *dashboard) collectHistory(ctx context.Context, now time.Time) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM container_metrics WHERE time < ?`, slot-30*24*60*60+60); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM temperature_metrics WHERE time < ?`, slot-30*24*60*60+60); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM service_metrics WHERE time < ?`, slot-30*24*60*60+60); err != nil {
 		return err
 	}
 	return tx.Commit()

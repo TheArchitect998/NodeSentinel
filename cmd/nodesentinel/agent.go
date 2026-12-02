@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/mem"
 	gonet "github.com/shirou/gopsutil/v4/net"
+	gopsutilprocess "github.com/shirou/gopsutil/v4/process"
 	"github.com/shirou/gopsutil/v4/sensors"
 )
 
@@ -142,7 +144,8 @@ func (a *agent) collectMetrics(ctx context.Context) (map[string]any, error) {
 	cpuPercent, _ := cpu.Percent(200*time.Millisecond, false)
 	info, _ := host.Info()
 	uptime, _ := host.Uptime()
-	temp := a.temperature()
+	temperatureSensors := a.temperatureSensors()
+	temp := maxTemperature(temperatureSensors)
 	containers := []map[string]any{}
 	dockerError := errors.New("Docker access is not enabled for this agent.")
 	if env("ENABLE_DOCKER", "") == "1" {
@@ -169,33 +172,201 @@ func (a *agent) collectMetrics(ctx context.Context) (map[string]any, error) {
 		platform = strings.TrimSpace(strings.Join([]string{info.Platform, info.PlatformVersion, info.KernelVersion}, " "))
 	}
 	data := map[string]any{
-		"host":               hostName(),
-		"platform":           platform,
-		"timestamp":          time.Now().UTC().Format(time.RFC3339Nano),
-		"temperature_c":      temp,
-		"cpu_percent":        cpuValue,
-		"ram_percent":        ramPercent,
-		"storage_percent":    storagePercent,
-		"storage_free_bytes": storageFree,
-		"storage_error":      storageError,
-		"uptime_seconds":     uptimeFor(procPath, uptime),
-		"ufw":                a.firewall(ctx),
-		"fail2ban":           a.fail2ban(ctx),
-		"docker":             containers,
-		"docker_error":       errorString(dockerError),
-		"docker_stats":       dockerStats,
-		"swap_percent":       nullableFloat(swap),
-		"disk_io":            rates["disk_io"],
-		"network":            rates["network"],
-		"smart":              a.cached(ctx, "smart", 10*time.Minute, func() any { return a.smart(ctx) }),
-		"gpu":                a.cached(ctx, "gpu", 30*time.Second, func() any { return a.gpu(ctx) }),
-		"zfs":                a.cached(ctx, "zfs", 30*time.Second, func() any { return a.zfs(ctx) }),
-		"battery":            a.battery(),
+		"host":                hostName(),
+		"platform":            platform,
+		"timestamp":           time.Now().UTC().Format(time.RFC3339Nano),
+		"temperature_c":       temp,
+		"temperature_sensors": temperatureSensors,
+		"services":            a.processMetrics(ctx),
+		"cpu_percent":         cpuValue,
+		"ram_percent":         ramPercent,
+		"storage_percent":     storagePercent,
+		"storage_free_bytes":  storageFree,
+		"storage_error":       storageError,
+		"uptime_seconds":      uptimeFor(procPath, uptime),
+		"ufw":                 a.firewall(ctx),
+		"fail2ban":            a.fail2ban(ctx),
+		"docker":              containers,
+		"docker_error":        errorString(dockerError),
+		"docker_stats":        dockerStats,
+		"swap_percent":        nullableFloat(swap),
+		"disk_io":             rates["disk_io"],
+		"network":             rates["network"],
+		"smart":               a.cached(ctx, "smart", 10*time.Minute, func() any { return a.smart(ctx) }),
+		"gpu":                 a.cached(ctx, "gpu", 30*time.Second, func() any { return a.gpu(ctx) }),
+		"zfs":                 a.cached(ctx, "zfs", 30*time.Second, func() any { return a.zfs(ctx) }),
+		"battery":             a.battery(),
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return data, nil
+}
+
+type processTarget struct {
+	name      string
+	processes []string
+}
+
+func parseProcessTargets(raw string) ([]processTarget, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 32 {
+		return nil, errors.New("at most 32 monitored process targets are allowed")
+	}
+	targets := make([]processTarget, 0, len(parts))
+	seen := map[string]bool{}
+	for _, part := range parts {
+		label, processNames, hasLabel := strings.Cut(strings.TrimSpace(part), "=")
+		if !hasLabel {
+			label, processNames = strings.TrimSpace(part), strings.TrimSpace(part)
+		}
+		if !validCLIName.MatchString(label) || len(label) > 64 || seen[label] {
+			return nil, errors.New("process target names must be unique and use letters, digits, dot, underscore, or hyphen")
+		}
+		names := strings.Split(processNames, "|")
+		if len(names) == 0 || len(names) > 8 {
+			return nil, errors.New("each process target must match between 1 and 8 process names")
+		}
+		target := processTarget{name: label}
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if !validCLIName.MatchString(name) || len(name) > 64 {
+				return nil, errors.New("process names must use letters, digits, dot, underscore, or hyphen")
+			}
+			target.processes = append(target.processes, name)
+		}
+		seen[label] = true
+		targets = append(targets, target)
+	}
+	return targets, nil
+}
+
+func (a *agent) processMetrics(ctx context.Context) map[string]any {
+	targets, err := parseProcessTargets(env("MONITORED_PROCESSES", ""))
+	if err != nil {
+		return map[string]any{"available": false, "reason": err.Error(), "targets": []map[string]any{}}
+	}
+	if len(targets) == 0 {
+		return map[string]any{"available": false, "reason": "No monitored process targets are configured.", "targets": []map[string]any{}}
+	}
+	if a.containerMode && os.Getenv("HOST_PROC") != "/host/proc" {
+		return map[string]any{"available": false, "reason": "Set HOST_PROC=/host/proc to inspect host processes.", "targets": []map[string]any{}}
+	}
+	processes, err := gopsutilprocess.Processes()
+	if err != nil {
+		return map[string]any{"available": false, "reason": "Host process list is unavailable: " + err.Error(), "targets": []map[string]any{}}
+	}
+	type targetProcesses struct {
+		target processTarget
+		pids   []int32
+	}
+	matches := make([]targetProcesses, len(targets))
+	for index, target := range targets {
+		matches[index].target = target
+	}
+	selectedProcesses := map[int32]*gopsutilprocess.Process{}
+	for _, proc := range processes {
+		name, err := proc.Name()
+		if err != nil {
+			continue
+		}
+		for index, target := range targets {
+			if slices.Contains(target.processes, name) {
+				matches[index].pids = append(matches[index].pids, proc.Pid)
+				selectedProcesses[proc.Pid] = proc
+			}
+		}
+	}
+	type processUsage struct {
+		cpu      float64
+		ram      uint64
+		status   string
+		cpuValid bool
+		ramValid bool
+	}
+	processIDs := make([]int32, 0, len(selectedProcesses))
+	for pid := range selectedProcesses {
+		processIDs = append(processIDs, pid)
+	}
+	slices.Sort(processIDs)
+	processIndexes := make(map[int32]int, len(processIDs))
+	usage := make([]processUsage, len(processIDs))
+	var workers sync.WaitGroup
+	limit := make(chan struct{}, 16)
+	for processIndex, pid := range processIDs {
+		processIndexes[pid] = processIndex
+		proc := selectedProcesses[pid]
+		workers.Add(1)
+		go func(processIndex int, proc *gopsutilprocess.Process) {
+			defer workers.Done()
+			select {
+			case limit <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-limit }()
+			var item processUsage
+			if memory, err := proc.MemoryInfo(); err == nil && memory != nil {
+				item.ram, item.ramValid = memory.RSS, true
+			}
+			if statuses, err := proc.Status(); err == nil && len(statuses) > 0 {
+				item.status = statuses[0]
+			}
+			if percent, err := proc.Percent(100 * time.Millisecond); err == nil &&
+				!math.IsNaN(percent) && !math.IsInf(percent, 0) {
+				item.cpu, item.cpuValid = percent, true
+			}
+			usage[processIndex] = item
+		}(processIndex, proc)
+	}
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return map[string]any{"available": false, "reason": "Process monitoring was interrupted.", "targets": []map[string]any{}}
+	}
+	result := make([]map[string]any, 0, len(matches))
+	for _, target := range matches {
+		cpuPercent, ramBytes := 0.0, uint64(0)
+		cpuAvailable, ramAvailable := len(target.pids) == 0, len(target.pids) == 0
+		running, knownStatus := false, true
+		for _, pid := range target.pids {
+			item := usage[processIndexes[pid]]
+			if item.cpuValid {
+				cpuPercent += item.cpu
+				cpuAvailable = true
+			}
+			if item.ramValid {
+				ramBytes += item.ram
+				ramAvailable = true
+			}
+			if item.status == "" {
+				knownStatus = false
+			} else if status := strings.ToLower(item.status); status != "z" && status != "zombie" && status != "dead" {
+				running = true
+			}
+		}
+		status := "stopped"
+		if running {
+			status = "running"
+		} else if len(target.pids) > 0 && !knownStatus {
+			status = "unknown"
+		}
+		var cpuValue, ramValue any
+		if cpuAvailable {
+			cpuValue = cpuPercent
+		}
+		if ramAvailable {
+			ramValue = ramBytes
+		}
+		result = append(result, map[string]any{
+			"name": target.target.name, "process_count": len(target.pids),
+			"cpu_percent": cpuValue, "ram_bytes": ramValue, "status": status,
+		})
+	}
+	return map[string]any{"available": true, "reason": "", "targets": result}
 }
 
 func nullableFloat(value *mem.SwapMemoryStat) any {
@@ -225,14 +396,56 @@ func uptimeFor(procPath string, fallback uint64) uint64 {
 }
 
 func (a *agent) temperature() any {
+	return maxTemperature(a.temperatureSensors())
+}
+
+func (a *agent) temperatureSensors() []map[string]any {
 	temperatures, err := sensors.SensorsTemperatures()
 	if err != nil {
-		return nil
+		return []map[string]any{}
 	}
+	sort.Slice(temperatures, func(i, j int) bool {
+		if temperatures[i].SensorKey == temperatures[j].SensorKey {
+			return temperatures[i].Temperature < temperatures[j].Temperature
+		}
+		return temperatures[i].SensorKey < temperatures[j].SensorKey
+	})
+	occurrences := map[string]int{}
+	result := make([]map[string]any, 0, len(temperatures))
+	for _, sensor := range temperatures {
+		if math.IsNaN(sensor.Temperature) || math.IsInf(sensor.Temperature, 0) {
+			continue
+		}
+		key := strings.TrimSpace(sensor.SensorKey)
+		if key == "" {
+			continue
+		}
+		occurrences[key]++
+		id := key
+		if occurrences[key] > 1 {
+			id = fmt.Sprintf("%s#%d", key, occurrences[key])
+		}
+		result = append(result, map[string]any{
+			"id": id, "name": key, "label": temperatureSensorLabel(key),
+			"temperature_c": math.Round(sensor.Temperature*10) / 10,
+		})
+	}
+	return result
+}
+
+func temperatureSensorLabel(key string) string {
+	_, label, found := strings.Cut(key, "_")
+	if !found || label == "" {
+		return key
+	}
+	return strings.ReplaceAll(label, "_", " ")
+}
+
+func maxTemperature(temperatures []map[string]any) any {
 	max := math.Inf(-1)
 	for _, sensor := range temperatures {
-		if sensor.Temperature > max && !math.IsNaN(sensor.Temperature) {
-			max = sensor.Temperature
+		if value, ok := finiteNumber(sensor["temperature_c"]); ok && value > max {
+			max = value
 		}
 	}
 	if math.IsInf(max, -1) {

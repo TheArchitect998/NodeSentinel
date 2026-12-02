@@ -6,6 +6,9 @@
 !.env.*.example
 
 state/
+node_modules/
+/playwright-report/
+/test-results/
 __pycache__/
 *.py[cod]
 *.log
@@ -18,3 +21,4 @@ __pycache__/
 /Zukunft.txt
 /wechsel.txt
 /Apps-Planung.txt
+/Release-v2.4.4.txt

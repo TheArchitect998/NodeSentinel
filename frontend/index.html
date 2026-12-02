@@ -429,7 +429,7 @@
         font-size: calc(8px * var(--font-scale, 1.2));
       }
 
-      .chart-wrap { padding: 7px 10px 8px; }
+      .chart-wrap { position: relative; padding: 7px 10px 8px; }
       .hw-row {
         display: flex;
         justify-content: space-between;
@@ -448,6 +448,9 @@
       .chart-label { fill: #8199b5; font: calc(9px * var(--font-scale, 1.2)) "Segoe UI", sans-serif; }
       .chart-line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
       .chart-area { opacity: 0.11; }
+      .chart-point-hit { fill: transparent; stroke: transparent; pointer-events: all; cursor: crosshair; }
+      .chart-point-hit:focus-visible { stroke: var(--text); stroke-width: 2; outline: none; }
+      .chart-tooltip { position: absolute; z-index: 2; right: 12px; bottom: 8px; max-width: calc(100% - 24px); padding: 5px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-raised); color: var(--text); font-size: calc(10px * var(--font-scale, 1.2)); pointer-events: none; }
 
       .legend {
         display: inline-flex;
@@ -616,6 +619,32 @@
       .form-panel h2 { margin: 0 0 12px; font-size: calc(15px * var(--font-scale, 1.2)); }
       .form-panel h3 { margin: 20px 0 12px; font-size: calc(13px * var(--font-scale, 1.2)); }
       .form-panel form, .form-fields { display: grid; gap: 10px; }
+      .history-filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 16px;
+        margin: 12px 0 0;
+        padding: 10px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .history-filters legend { padding: 0 5px; color: var(--muted); }
+      .history-filters > label:not(.check) { display: grid; gap: 4px; }
+      .history-filter-separator { flex-basis: 100%; padding-top: 6px; border-top: 1px solid var(--border); color: var(--muted); }
+      .history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+      .history-actions button { min-height: 34px; padding: 6px 12px; }
+      .provider-status-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 12px; margin: 10px 0; padding: 0; list-style: none; }
+      .provider-status-list li { padding: 7px 9px; border: 1px solid var(--border); border-radius: 5px; }
+      .provider-status-list .status-text { display: flex; align-items: center; gap: 6px; }
+      .host-error { margin-top: 2px; color: var(--red); font-size: calc(9px * var(--font-scale, 1.2)); }
+      @media print {
+        .topbar, .sidebar, #history-page > .form-panel, .page-footer { display: none !important; }
+        .layout { display: block; }
+        #history-page { display: block !important; }
+        .panel, .metric-card { break-inside: avoid; color: #111; background: #fff; }
+        .chart-label, .panel-title, .legend { color: #111 !important; fill: #111 !important; }
+      }
       .form-panel label { display: grid; gap: 4px; }
       .form-panel input:not([type="checkbox"]), .form-panel select {
         width: 100%; max-width: 420px; min-height: 36px; padding: 7px;
@@ -698,6 +727,10 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l4 2" /></svg>
           <span data-i18n="history">Verlauf</span>
         </a>
+        <a class="nav-link" href="#events">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18" /><circle cx="12" cy="12" r="9" /></svg>
+          <span data-i18n="events">Ereignisse</span>
+        </a>
         <a class="nav-link" href="#checks">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2" /></svg>
           <span data-i18n="checks">Erreichbarkeit</span>
@@ -742,6 +775,19 @@
               <p id="password-message" role="status"></p>
             </form>
           </section>
+          <section class="panel form-panel">
+            <h2 data-i18n="backupTitle">Backups</h2>
+            <p data-i18n="backupHint">Tägliche automatische Sicherung; die letzten sieben Backups bleiben erhalten. Archive enthalten auch Zugangsdaten und müssen vertraulich gespeichert werden.</p>
+            <div class="form-fields">
+              <label><span data-i18n="selectBackup">Backup auswählen</span><select id="backup-select"></select></label>
+            </div>
+            <div class="history-actions">
+              <button id="backup-create" type="button" data-i18n="createBackup">Jetzt sichern</button>
+              <button id="backup-download" type="button" data-i18n="downloadBackup">Herunterladen</button>
+              <button id="backup-restore" type="button" data-i18n="restoreBackup">Wiederherstellung planen</button>
+            </div>
+            <p id="backup-message" role="status"></p>
+          </section>
           <section class="panel form-panel"><button id="logout" type="button" data-i18n="logout">Abmelden</button></section>
         </div>
         <div id="checks-page" class="settings-grid" hidden>
@@ -750,7 +796,7 @@
             <p data-i18n="checksHint">Die Prüfungen laufen jede Minute vom Dashboard aus. Nach zwei Fehlschlägen in Folge wird benachrichtigt.</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th data-i18n="checkName">Name</th><th data-i18n="checkType">Typ</th><th data-i18n="checkTarget">Ziel</th><th data-i18n="status">Status</th><th data-i18n="checkNotify">Benachrichtigen</th><th></th></tr></thead>
+                <thead><tr><th data-i18n="checkName">Name</th><th data-i18n="checkType">Typ</th><th data-i18n="checkTarget">Ziel</th><th data-i18n="checkEnabled">Aktiv</th><th data-i18n="status">Status</th><th data-i18n="checkNotify">Benachrichtigen</th><th></th></tr></thead>
                 <tbody id="checks-body"></tbody>
               </table>
             </div>
@@ -770,6 +816,47 @@
             </form>
           </section>
         </div>
+        <div id="events-page" class="settings-grid" hidden>
+          <section class="panel form-panel">
+            <h2 data-i18n="eventsTitle">Ereignisse</h2>
+            <div class="form-fields">
+              <label><span data-i18n="historyHost">Host</span><select id="events-host"><option value="" data-i18n="allHosts">Alle Hosts</option></select></label>
+              <label><span data-i18n="eventType">Ereignistyp</span>
+                <select id="events-type">
+                  <option value="all" data-i18n="allEvents">Alle Ereignisse</option>
+                  <option value="ssh_login" data-i18n="sshLogin">SSH-Anmeldung</option>
+                  <option value="ssh_logout" data-i18n="sshLogout">SSH-Abmeldung</option>
+                  <option value="fail2ban" data-i18n="fail2banEvents">Fail2Ban Ban/Unban</option>
+                  <option value="docker" data-i18n="dockerEvents">Docker Start/Stopp</option>
+                </select>
+              </label>
+              <label><span data-i18n="historyRange">Zeitraum</span>
+                <select id="events-range">
+                  <option value="1" data-i18n="historyHour">Letzte Stunde</option>
+                  <option value="3" data-i18n="history3Hours">Letzte 3 Stunden</option>
+                  <option value="6" data-i18n="history6Hours">Letzte 6 Stunden</option>
+                  <option value="9" data-i18n="history9Hours">Letzte 9 Stunden</option>
+                  <option value="12" data-i18n="history12Hours">Letzte 12 Stunden</option>
+                  <option value="15" data-i18n="history15Hours">Letzte 15 Stunden</option>
+                  <option value="18" data-i18n="history18Hours">Letzte 18 Stunden</option>
+                  <option value="21" data-i18n="history21Hours">Letzte 21 Stunden</option>
+                  <option value="24" data-i18n="historyDay" selected>Letzte 24 Stunden</option>
+                  <option value="48" data-i18n="history2Days">Letzte 2 Tage</option>
+                  <option value="168" data-i18n="historyWeek">Letzte 7 Tage</option>
+                  <option value="336" data-i18n="history14Days">Letzte 14 Tage</option>
+                  <option value="720" data-i18n="historyMonth">Letzte 30 Tage</option>
+                </select>
+              </label>
+            </div>
+            <p id="events-message" role="status"></p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th data-i18n="eventTime">Zeit</th><th data-i18n="eventType">Typ</th><th data-i18n="historyHost">Host</th><th data-i18n="details">Details</th></tr></thead>
+                <tbody id="events-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
         <div id="notifications-page" class="settings-grid" hidden>
           <section class="panel form-panel">
             <h2 data-i18n="notifications">Benachrichtigungen</h2>
@@ -785,6 +872,7 @@
               </select>
             </label>
             <p data-i18n="providersIndependent">Mehrere Anbieter können gleichzeitig aktiviert werden. Die Auswahl dient zur Bearbeitung.</p>
+            <ul id="provider-status-list" class="provider-status-list" aria-live="polite"></ul>
             <form id="telegram-form" data-provider-form="telegram">
               <h3 data-i18n="telegram">Telegram-Mitteilungen</h3>
               <p data-credential-status></p>
@@ -908,7 +996,15 @@
               <label class="check"><input name="hardware_enabled" type="checkbox" /><span data-i18n="hardwareAlerts">Hardware-Warnungen aktivieren (S.M.A.R.T., ZFS)</span></label>
               <label class="check"><input name="daily_report" type="checkbox" /><span data-i18n="dailyReport">Tagesbericht aktivieren</span></label>
               <label><span data-i18n="dailyReportTime">Uhrzeit des Tagesberichts (Zeitzone des Dashboards)</span><input name="daily_report_time" type="time" value="12:00" required /></label>
+              <label><span data-i18n="eventRetention">Ereignis- und Tagesbericht-Aufbewahrung (Tage)</span><input name="event_retention_days" type="number" min="1" max="3650" step="1" value="30" required /></label>
+              <label><span data-i18n="minimumAlertDuration">Mindestdauer über Grenzwert (Sekunden)</span><input name="minimum_duration_seconds" type="number" min="0" max="3600" step="1" value="300" required /></label>
+              <label><span data-i18n="recoveryDuration">Erholungsdauer unter Rücksetzschwelle (Sekunden)</span><input name="recovery_duration_seconds" type="number" min="1" max="3600" step="1" value="300" required /></label>
+              <label class="check"><input name="baseline_enabled" type="checkbox" /><span data-i18n="baselineEnabled">Sensor-Basiswert zusätzlich berücksichtigen</span></label>
+              <label><span data-i18n="baselineHours">Basiszeitraum (Stunden)</span><input name="baseline_hours" type="number" min="1" max="168" step="1" value="24" required /></label>
+              <label><span data-i18n="baselineMinimumDelta">Mindestabweichung vom Basiswert (°C)</span><input name="baseline_minimum_delta" type="number" min="0" max="100" step="0.1" value="5" required /></label>
               <div id="thresholds" class="form-fields"></div>
+              <h3 data-i18n="sensorAlerts">Sensorbezogene Alarmregeln</h3>
+              <div id="sensor-alert-settings" class="form-fields"></div>
               <button type="submit" data-i18n="save">Speichern</button>
               <p id="monitoring-message" role="status"></p>
             </form>
@@ -922,11 +1018,51 @@
               <label><span data-i18n="historyRange">Zeitraum</span>
                 <select id="history-range">
                   <option value="1" data-i18n="historyHour">Letzte Stunde</option>
+                  <option value="3" data-i18n="history3Hours">Letzte 3 Stunden</option>
+                  <option value="6" data-i18n="history6Hours">Letzte 6 Stunden</option>
+                  <option value="9" data-i18n="history9Hours">Letzte 9 Stunden</option>
+                  <option value="12" data-i18n="history12Hours">Letzte 12 Stunden</option>
+                  <option value="15" data-i18n="history15Hours">Letzte 15 Stunden</option>
+                  <option value="18" data-i18n="history18Hours">Letzte 18 Stunden</option>
+                  <option value="21" data-i18n="history21Hours">Letzte 21 Stunden</option>
                   <option value="24" data-i18n="historyDay" selected>Letzte 24 Stunden</option>
+                  <option value="48" data-i18n="history2Days">Letzte 2 Tage</option>
                   <option value="168" data-i18n="historyWeek">Letzte 7 Tage</option>
+                  <option value="336" data-i18n="history14Days">Letzte 14 Tage</option>
                   <option value="720" data-i18n="historyMonth">Letzte 30 Tage</option>
                 </select>
               </label>
+            </div>
+            <fieldset class="history-filters">
+              <legend data-i18n="historyMetrics">Metriken</legend>
+              <label class="check"><input type="checkbox" data-history-metric="cpu" checked /><span data-i18n="cpu">CPU</span></label>
+              <label class="check"><input type="checkbox" data-history-metric="ram" checked /><span data-i18n="ram">RAM</span></label>
+              <label class="check"><input type="checkbox" data-history-metric="disk" checked /><span data-i18n="disk">Speicher</span></label>
+              <label class="check"><input type="checkbox" data-history-metric="temperature" checked /><span data-i18n="temperature">Temperatur</span></label>
+              <span class="history-filter-separator" data-i18n="containerMetrics">Container-Metriken</span>
+              <label class="check"><input type="checkbox" data-container-metric="cpu" checked /><span data-i18n="cpu">CPU</span></label>
+              <label class="check"><input type="checkbox" data-container-metric="ram" checked /><span data-i18n="ram">RAM</span></label>
+              <label class="check"><input type="checkbox" data-container-metric="rx" checked /><span data-i18n="received">Empfangen</span></label>
+              <label class="check"><input type="checkbox" data-container-metric="tx" checked /><span data-i18n="sent">Gesendet</span></label>
+              <label><span data-i18n="historySensor">Temperatursensor</span>
+                <select id="history-sensor">
+                  <option value="aggregate-max" data-i18n="highestTemperature">Höchste Temperatur</option>
+                  <option value="aggregate-average" data-i18n="averageTemperature">Durchschnittstemperatur</option>
+                </select>
+              </label>
+              <label><span data-i18n="historyContainer">Container</span>
+                <select id="history-container-filter"><option value="" data-i18n="allContainers">Alle Container</option></select>
+              </label>
+              <label><span data-i18n="historyService">Prozessdienst</span>
+                <select id="history-service-filter"><option value="" data-i18n="allServices">Alle Dienste</option></select>
+              </label>
+              <label class="check"><input id="history-system-visible" type="checkbox" checked /><span data-i18n="systemHistory">Systemverlauf anzeigen</span></label>
+              <label class="check"><input id="history-container-visible" type="checkbox" checked /><span data-i18n="containerHistory">Containerverlauf anzeigen</span></label>
+              <label class="check"><input id="history-service-visible" type="checkbox" checked /><span data-i18n="serviceHistory">Prozessverlauf anzeigen</span></label>
+            </fieldset>
+            <div class="history-actions">
+              <button id="history-export" type="button" data-i18n="exportCsv">CSV herunterladen</button>
+              <button id="history-print" type="button" data-i18n="printHistory">Drucken / PDF</button>
             </div>
             <p id="history-message" role="status"></p>
           </section>
@@ -940,6 +1076,7 @@
       const chartHistory = { cpu: [], ram: [], disk: [], temperature: [] };
       const maxHistory = 36;
       const editableProviders = ['discord', 'ntfy', 'pushover', 'email', 'webhook', 'gotify'];
+      const providerStatuses = {};
       let checksList = [];
       const colors = { cpu: '#229cff', ram: '#12c9c3', disk: '#a45bff', temperature: '#12c9c3' };
       let loading = false;
@@ -949,6 +1086,7 @@
       let latestUpdatedAt = null;
       let historyData = null;
       let historyRequest = 0;
+      let eventsRequest = 0;
       const dashboardLayoutKey = 'nodesentinel-dashboard-layout:v1';
       let dashboardLayout = {};
       let layoutEditing = false;
@@ -995,6 +1133,11 @@
           systemResources: 'Systemressourcen',
           temperatureTrend: 'Temperaturverlauf',
           containerServices: 'Container-Services',
+          processMonitoring: 'Prozess-/Dienstüberwachung',
+          processCount: 'Prozesse',
+          noProcessTargets: 'Keine Prozessziele konfiguriert',
+          serviceMonitoringUnavailable: 'Prozessüberwachung nicht verfügbar',
+          stopped: 'Gestoppt',
           containerCountSingular: '{count} Container',
           containerCountPlural: '{count} Container',
           host: 'Host',
@@ -1071,6 +1214,11 @@
           systemResources: 'System resources',
           temperatureTrend: 'Temperature trend',
           containerServices: 'Container services',
+          processMonitoring: 'Process and service monitoring',
+          processCount: 'Processes',
+          noProcessTargets: 'No process targets configured',
+          serviceMonitoringUnavailable: 'Process monitoring unavailable',
+          stopped: 'Stopped',
           containerCountSingular: '{count} container',
           containerCountPlural: '{count} containers',
           host: 'Host',
@@ -1147,6 +1295,11 @@
           systemResources: 'Ressources système',
           temperatureTrend: 'Évolution de la température',
           containerServices: 'Services conteneurs',
+          processMonitoring: 'Surveillance des processus et services',
+          processCount: 'Processus',
+          noProcessTargets: 'Aucune cible de processus configurée',
+          serviceMonitoringUnavailable: 'Surveillance des processus indisponible',
+          stopped: 'Arrêté',
           containerCountSingular: '{count} conteneur',
           containerCountPlural: '{count} conteneurs',
           host: 'Hôte',
@@ -1197,12 +1350,35 @@
         credentialsPresent: 'Zugangsdaten gespeichert.', credentialsMissing: 'Zugangsdaten noch nicht vollständig.',
         providerPaused: 'Zustellung pausiert. Konfiguration prüfen und Testnachricht senden; Details stehen im Dashboard-Log.',
         historyHost: 'Host', historyRange: 'Zeitraum', historyHour: 'Letzte Stunde', historyDay: 'Letzte 24 Stunden',
+        history3Hours: 'Letzte 3 Stunden', history6Hours: 'Letzte 6 Stunden', history9Hours: 'Letzte 9 Stunden',
+        history12Hours: 'Letzte 12 Stunden', history15Hours: 'Letzte 15 Stunden', history18Hours: 'Letzte 18 Stunden',
+        history21Hours: 'Letzte 21 Stunden', history2Days: 'Letzte 2 Tage', history14Days: 'Letzte 14 Tage',
         historyWeek: 'Letzte 7 Tage', historyMonth: 'Letzte 30 Tage',
         historyLoading: 'Verlauf wird geladen …', historyNoHosts: 'Keine Hosts konfiguriert.',
         historyGaps: '{count} Zeitabschnitte mit fehlenden Messungen. Leere Abschnitte erscheinen als Lücken; teilweise gefüllte sind durch Kreise markiert.',
         historyComplete: 'Alle Messungen im gewählten Zeitraum vorhanden.',
         historyIncomplete: 'Unvollständiger Zeitabschnitt',
+        historyMetrics: 'Metriken', historySensor: 'Temperatursensor', highestTemperature: 'Höchste Temperatur',
+        averageTemperature: 'Durchschnittstemperatur', historyContainer: 'Container', allContainers: 'Alle Container',
+        historyService: 'Prozessdienst', allServices: 'Alle Dienste', serviceHistory: 'Prozessverlauf anzeigen',
+        serviceCpu: 'Prozess-CPU', serviceRam: 'Prozess-RAM',
+        containerMetrics: 'Container-Metriken', received: 'Empfangen', sent: 'Gesendet',
+        systemHistory: 'Systemverlauf anzeigen', containerHistory: 'Containerverlauf anzeigen',
+        exportCsv: 'CSV herunterladen', printHistory: 'Drucken / PDF', noExportSelection: 'Wählen Sie mindestens eine Metrik für den Export aus.',
+        historyNotAvailable: 'Für diesen Sensor liegen im Zeitraum keine Messwerte vor.', createdAt: 'Erstellt am', activeFilters: 'Aktive Filter',
+        providerActive: 'Aktiv', providerDisabled: 'Deaktiviert', providerPausedStatus: 'Zustellung pausiert',
+        providerStatusError: 'Status nicht verfügbar: {error}', hostConnectionError: 'Verbindungsfehler: {error}',
+        events: 'Ereignisse', eventsTitle: 'Ereignisse', allHosts: 'Alle Hosts', eventType: 'Ereignistyp',
+        allEvents: 'Alle Ereignisse', eventTime: 'Zeit', details: 'Details', eventsLoading: 'Ereignisse werden geladen …',
+        eventsNone: 'Keine Ereignisse im gewählten Zeitraum.', eventErrors: 'Einige Hosts konnten nicht abgefragt werden: {hosts}',
+        historyTable: 'Verlaufstabelle', metric: 'Metrik', value: 'Wert', unit: 'Einheit', completeSamples: 'Vollständig',
         appearance: 'Darstellung', fontSize: 'Schriftgröße',
+        backupTitle: 'Backups', backupHint: 'Tägliche automatische Sicherung; die letzten sieben Backups bleiben erhalten. Archive enthalten auch Zugangsdaten und müssen vertraulich gespeichert werden.',
+        selectBackup: 'Backup auswählen', createBackup: 'Jetzt sichern', downloadBackup: 'Herunterladen',
+        restoreBackup: 'Wiederherstellung planen', backupCreated: 'Backup erstellt.',
+        backupRestoreScheduled: 'Wiederherstellung vorgemerkt. NodeSentinel neu starten, um sie anzuwenden.',
+        backupEmpty: 'Keine Backups vorhanden.', confirmRestore: 'Diese Sicherung beim nächsten Start wiederherstellen? Aktuelle Einstellungen und Daten werden ersetzt.',
+        backupFailed: 'Backup-Vorgang fehlgeschlagen: {error}',
         small: 'Klein', medium: 'Mittel', large: 'Groß', theme: 'Design', dark: 'Dunkel', light: 'Hell',
         telegram: 'Telegram-Mitteilungen', telegramEnabled: 'Telegram aktivieren', chatId: 'Chat-ID',
         botToken: 'Bot-Token (leer lassen, um das gespeicherte Token beizubehalten)',
@@ -1212,14 +1388,20 @@
         currentPassword: 'Aktuelles Passwort', newPassword: 'Neues Passwort (mindestens 12 Zeichen)',
         setupRequired: 'Das Passwort muss zuerst lokal auf dem Dashboard-Host eingerichtet werden.',
         saved: 'Gespeichert.', requestFailed: 'Anfrage fehlgeschlagen: {error}', passwordChanged: 'Passwort geändert. Bitte erneut anmelden.',
-        monitoringTitle: 'Temperatur und Tagesbericht', temperatureAlerts: 'Temperaturwarnungen aktivieren (alle 5 Minuten)',
+        monitoringTitle: 'Temperatur und Tagesbericht', temperatureAlerts: 'Temperaturwarnungen aktivieren',
+        minimumAlertDuration: 'Standard-Mindestdauer über Grenzwert (Sekunden)', recoveryDuration: 'Standard-Erholungsdauer unter Rücksetzschwelle (Sekunden)',
+        baselineEnabled: 'Sensor-Basiswert zusätzlich berücksichtigen', baselineHours: 'Basiszeitraum (Stunden)',
+        baselineMinimumDelta: 'Mindestabweichung vom Basiswert (°C)', sensorAlerts: 'Sensorbezogene Alarmregeln',
+        sensorAlertEnabled: 'Alarm aktiv', recoveryThreshold: 'Rücksetzschwelle (°C)',
         hardwareAlerts: 'Hardware-Warnungen aktivieren (S.M.A.R.T., ZFS)',
-        dailyReport: 'Tagesbericht aktivieren', dailyReportTime: 'Uhrzeit des Tagesberichts (Zeitzone des Dashboards)', threshold: 'Temperaturschwelle (°C)',
+        dailyReport: 'Tagesbericht aktivieren', dailyReportTime: 'Uhrzeit des Tagesberichts (Zeitzone des Dashboards)',
+        eventRetention: 'Ereignis- und Tagesbericht-Aufbewahrung (Tage)', threshold: 'Temperaturschwelle (°C)',
         unavailable: 'Nicht verfügbar', dockerUnavailable: 'Docker-Abfrage fehlgeschlagen',
         hardware: 'Hardware', swap: 'Swap', diskIo: 'Festplatten-I/O', network: 'Netzwerk', smart: 'S.M.A.R.T.', gpu: 'GPU',
         zfs: 'ZFS', battery: 'Akku', read: 'Lesen', write: 'Schreiben', healthy: 'In Ordnung', warning: 'Warnung', charging: 'lädt',
-        checks: 'Erreichbarkeit', checksHint: 'Die Prüfungen laufen jede Minute vom Dashboard aus. Nach zwei Fehlschlägen in Folge wird benachrichtigt.',
-        checkName: 'Name', checkType: 'Typ', checkTarget: 'Ziel', checkNotify: 'Benachrichtigen', checkAdd: 'Prüfung hinzufügen',
+        checks: 'Erreichbarkeit', checksHint: 'Die Prüfungen laufen jede Minute vom Dashboard aus. Nach zwei Fehlschlägen in Folge wird benachrichtigt. Deaktivierte Prüfungen werden pausiert und aus Tagesberichten ausgelassen.',
+        checkName: 'Name', checkType: 'Typ', checkTarget: 'Ziel', checkEnabled: 'Aktiv', checkEnabledLabel: 'Prüfung {name} aktivieren',
+        checkDisabledStatus: 'Deaktiviert', checkNotify: 'Benachrichtigen', checkAdd: 'Prüfung hinzufügen',
         checkTargetHelp: 'Ziel (URL bei HTTP, sonst Hostname oder IP)', checkPort: 'Port (nur TCP)',
         checkNotifyOutage: 'Bei Ausfall benachrichtigen', checkAddButton: 'Hinzufügen', checkRemove: 'Entfernen',
         noChecks: 'Noch keine Prüfungen eingerichtet.', checkPending: 'Wartet auf erste Prüfung', checkUp: 'Erreichbar',
@@ -1243,12 +1425,35 @@
         credentialsPresent: 'Credentials saved.', credentialsMissing: 'Credentials are incomplete.',
         providerPaused: 'Delivery paused. Check the configuration and send a test notification; see the dashboard log for details.',
         historyHost: 'Host', historyRange: 'Time range', historyHour: 'Last hour', historyDay: 'Last 24 hours',
+        history3Hours: 'Last 3 hours', history6Hours: 'Last 6 hours', history9Hours: 'Last 9 hours',
+        history12Hours: 'Last 12 hours', history15Hours: 'Last 15 hours', history18Hours: 'Last 18 hours',
+        history21Hours: 'Last 21 hours', history2Days: 'Last 2 days', history14Days: 'Last 14 days',
         historyWeek: 'Last 7 days', historyMonth: 'Last 30 days',
         historyLoading: 'Loading history …', historyNoHosts: 'No hosts configured.',
         historyGaps: '{count} time intervals have missing samples. Empty intervals appear as gaps; partially filled intervals are marked with circles.',
         historyComplete: 'All samples are present in the selected time range.',
         historyIncomplete: 'Incomplete time interval',
+        historyMetrics: 'Metrics', historySensor: 'Temperature sensor', highestTemperature: 'Highest temperature',
+        averageTemperature: 'Average temperature', historyContainer: 'Container', allContainers: 'All containers',
+        historyService: 'Process service', allServices: 'All services', serviceHistory: 'Show process history',
+        serviceCpu: 'Process CPU', serviceRam: 'Process RAM',
+        containerMetrics: 'Container metrics', received: 'Received', sent: 'Sent',
+        systemHistory: 'Show system history', containerHistory: 'Show container history',
+        exportCsv: 'Download CSV', printHistory: 'Print / PDF', noExportSelection: 'Select at least one metric to export.',
+        historyNotAvailable: 'No measurements are available for this sensor in this time range.', createdAt: 'Created at', activeFilters: 'Active filters',
+        providerActive: 'Enabled', providerDisabled: 'Disabled', providerPausedStatus: 'Delivery paused',
+        providerStatusError: 'Status unavailable: {error}', hostConnectionError: 'Connection error: {error}',
+        events: 'Events', eventsTitle: 'Events', allHosts: 'All hosts', eventType: 'Event type',
+        allEvents: 'All events', eventTime: 'Time', details: 'Details', eventsLoading: 'Loading events …',
+        eventsNone: 'No events in the selected time range.', eventErrors: 'Some hosts could not be queried: {hosts}',
+        historyTable: 'History table', metric: 'Metric', value: 'Value', unit: 'Unit', completeSamples: 'Complete',
         appearance: 'Appearance', fontSize: 'Font size',
+        backupTitle: 'Backups', backupHint: 'Automatic daily backups; the latest seven are retained. Archives also contain credentials and must be stored securely.',
+        selectBackup: 'Select a backup', createBackup: 'Create backup', downloadBackup: 'Download',
+        restoreBackup: 'Schedule restore', backupCreated: 'Backup created.',
+        backupRestoreScheduled: 'Restore scheduled. Restart NodeSentinel to apply it.',
+        backupEmpty: 'No backups are available.', confirmRestore: 'Restore this backup on the next start? Current settings and data will be replaced.',
+        backupFailed: 'Backup operation failed: {error}',
         small: 'Small', medium: 'Medium', large: 'Large', theme: 'Theme', dark: 'Dark', light: 'Light',
         telegram: 'Telegram notifications', telegramEnabled: 'Enable Telegram', chatId: 'Chat ID',
         botToken: 'Bot token (leave empty to keep the saved token)', notifyEvents: 'Notify about',
@@ -1258,14 +1463,20 @@
         newPassword: 'New password (at least 12 characters)',
         setupRequired: 'Set the password locally on the dashboard host first.',
         saved: 'Saved.', requestFailed: 'Request failed: {error}', passwordChanged: 'Password changed. Please log in again.',
-        monitoringTitle: 'Temperature and daily report', temperatureAlerts: 'Enable temperature alerts (every 5 minutes)',
+        monitoringTitle: 'Temperature and daily report', temperatureAlerts: 'Enable temperature alerts',
+        minimumAlertDuration: 'Default minimum time above threshold (seconds)', recoveryDuration: 'Default recovery time below reset threshold (seconds)',
+        baselineEnabled: 'Also compare with the sensor baseline', baselineHours: 'Baseline period (hours)',
+        baselineMinimumDelta: 'Minimum deviation from baseline (°C)', sensorAlerts: 'Per-sensor alert rules',
+        sensorAlertEnabled: 'Alert enabled', recoveryThreshold: 'Reset threshold (°C)',
         hardwareAlerts: 'Enable hardware alerts (S.M.A.R.T., ZFS)',
-        dailyReport: 'Enable daily report', dailyReportTime: 'Daily report time (dashboard time zone)', threshold: 'Temperature threshold (°C)',
+        dailyReport: 'Enable daily report', dailyReportTime: 'Daily report time (dashboard time zone)',
+        eventRetention: 'Event and daily report retention (days)', threshold: 'Temperature threshold (°C)',
         unavailable: 'Unavailable', dockerUnavailable: 'Docker query failed',
         hardware: 'Hardware', swap: 'Swap', diskIo: 'Disk I/O', network: 'Network', smart: 'S.M.A.R.T.', gpu: 'GPU',
         zfs: 'ZFS', battery: 'Battery', read: 'Read', write: 'Write', healthy: 'Healthy', warning: 'Warning', charging: 'charging',
-        checks: 'Reachability', checksHint: 'Checks run every minute from the dashboard. A notification is sent after two failures in a row.',
-        checkName: 'Name', checkType: 'Type', checkTarget: 'Target', checkNotify: 'Notify', checkAdd: 'Add check',
+        checks: 'Reachability', checksHint: 'Checks run every minute from the dashboard. A notification is sent after two failures in a row. Disabled checks are paused and omitted from daily reports.',
+        checkName: 'Name', checkType: 'Type', checkTarget: 'Target', checkEnabled: 'Enabled', checkEnabledLabel: 'Enable check {name}',
+        checkDisabledStatus: 'Disabled', checkNotify: 'Notify', checkAdd: 'Add check',
         checkTargetHelp: 'Target (URL for HTTP, otherwise host name or IP)', checkPort: 'Port (TCP only)',
         checkNotifyOutage: 'Notify on outage', checkAddButton: 'Add', checkRemove: 'Remove',
         noChecks: 'No checks configured yet.', checkPending: 'Waiting for first check', checkUp: 'Reachable',
@@ -1290,12 +1501,35 @@
         credentialsPresent: 'Identifiants enregistrés.', credentialsMissing: 'Identifiants incomplets.',
         providerPaused: 'Envoi suspendu. Vérifiez la configuration et envoyez une notification de test ; consultez le journal du tableau de bord.',
         historyHost: 'Hôte', historyRange: 'Période', historyHour: 'Dernière heure', historyDay: 'Dernières 24 heures',
+        history3Hours: '3 dernières heures', history6Hours: '6 dernières heures', history9Hours: '9 dernières heures',
+        history12Hours: '12 dernières heures', history15Hours: '15 dernières heures', history18Hours: '18 dernières heures',
+        history21Hours: '21 dernières heures', history2Days: '2 derniers jours', history14Days: '14 derniers jours',
         historyWeek: '7 derniers jours', historyMonth: '30 derniers jours',
         historyLoading: 'Chargement de l’historique …', historyNoHosts: 'Aucun hôte configuré.',
         historyGaps: '{count} intervalles comportent des mesures manquantes. Les intervalles vides apparaissent comme des interruptions ; les intervalles partiels sont marqués par des cercles.',
         historyComplete: 'Toutes les mesures sont présentes pour la période sélectionnée.',
         historyIncomplete: 'Intervalle incomplet',
+        historyMetrics: 'Métriques', historySensor: 'Capteur de température', highestTemperature: 'Température maximale',
+        averageTemperature: 'Température moyenne', historyContainer: 'Conteneur', allContainers: 'Tous les conteneurs',
+        historyService: 'Service de processus', allServices: 'Tous les services', serviceHistory: 'Afficher l’historique des processus',
+        serviceCpu: 'CPU des processus', serviceRam: 'Mémoire des processus',
+        containerMetrics: 'Métriques des conteneurs', received: 'Reçu', sent: 'Envoyé',
+        systemHistory: 'Afficher l’historique système', containerHistory: 'Afficher l’historique des conteneurs',
+        exportCsv: 'Télécharger CSV', printHistory: 'Imprimer / PDF', noExportSelection: 'Sélectionnez au moins une métrique à exporter.',
+        historyNotAvailable: 'Aucune mesure disponible pour ce capteur sur cette période.', createdAt: 'Créé le', activeFilters: 'Filtres actifs',
+        providerActive: 'Activé', providerDisabled: 'Désactivé', providerPausedStatus: 'Envoi suspendu',
+        providerStatusError: 'Statut indisponible : {error}', hostConnectionError: 'Erreur de connexion : {error}',
+        events: 'Événements', eventsTitle: 'Événements', allHosts: 'Tous les hôtes', eventType: 'Type d’événement',
+        allEvents: 'Tous les événements', eventTime: 'Heure', details: 'Détails', eventsLoading: 'Chargement des événements …',
+        eventsNone: 'Aucun événement sur la période sélectionnée.', eventErrors: 'Certains hôtes n’ont pas pu être interrogés : {hosts}',
+        historyTable: 'Tableau historique', metric: 'Métrique', value: 'Valeur', unit: 'Unité', completeSamples: 'Complet',
         appearance: 'Apparence', fontSize: 'Taille du texte',
+        backupTitle: 'Sauvegardes', backupHint: 'Sauvegarde automatique quotidienne ; les sept dernières sont conservées. Les archives contiennent aussi des identifiants et doivent être protégées.',
+        selectBackup: 'Sélectionner une sauvegarde', createBackup: 'Créer une sauvegarde', downloadBackup: 'Télécharger',
+        restoreBackup: 'Planifier la restauration', backupCreated: 'Sauvegarde créée.',
+        backupRestoreScheduled: 'Restauration planifiée. Redémarrez NodeSentinel pour l’appliquer.',
+        backupEmpty: 'Aucune sauvegarde disponible.', confirmRestore: 'Restaurer cette sauvegarde au prochain démarrage ? Les paramètres et données actuels seront remplacés.',
+        backupFailed: 'Échec de l’opération de sauvegarde : {error}',
         small: 'Petite', medium: 'Moyenne', large: 'Grande', theme: 'Thème', dark: 'Sombre', light: 'Clair',
         telegram: 'Notifications Telegram', telegramEnabled: 'Activer Telegram', chatId: 'ID du chat',
         botToken: 'Jeton du bot (laisser vide pour conserver le jeton enregistré)', notifyEvents: 'Notifier pour',
@@ -1305,14 +1539,20 @@
         newPassword: 'Nouveau mot de passe (12 caractères minimum)',
         setupRequired: 'Définissez d’abord le mot de passe localement sur l’hôte du tableau de bord.',
         saved: 'Enregistré.', requestFailed: 'Échec de la requête : {error}', passwordChanged: 'Mot de passe modifié. Reconnectez-vous.',
-        monitoringTitle: 'Température et rapport quotidien', temperatureAlerts: 'Activer les alertes de température (toutes les 5 minutes)',
+        monitoringTitle: 'Température et rapport quotidien', temperatureAlerts: 'Activer les alertes de température',
+        minimumAlertDuration: 'Durée minimale par défaut au-dessus du seuil (secondes)', recoveryDuration: 'Durée de récupération par défaut sous le seuil (secondes)',
+        baselineEnabled: 'Comparer également à la valeur de référence du capteur', baselineHours: 'Période de référence (heures)',
+        baselineMinimumDelta: 'Écart minimal par rapport à la référence (°C)', sensorAlerts: 'Règles d’alerte par capteur',
+        sensorAlertEnabled: 'Alerte activée', recoveryThreshold: 'Seuil de réinitialisation (°C)',
         hardwareAlerts: 'Activer les alertes matérielles (S.M.A.R.T., ZFS)',
-        dailyReport: 'Activer le rapport quotidien', dailyReportTime: 'Heure du rapport quotidien (fuseau horaire du tableau de bord)', threshold: 'Seuil de température (°C)',
+        dailyReport: 'Activer le rapport quotidien', dailyReportTime: 'Heure du rapport quotidien (fuseau horaire du tableau de bord)',
+        eventRetention: 'Conservation des événements et rapports quotidiens (jours)', threshold: 'Seuil de température (°C)',
         unavailable: 'Indisponible', dockerUnavailable: 'Échec de la requête Docker',
         hardware: 'Matériel', swap: 'Swap', diskIo: 'E/S disque', network: 'Réseau', smart: 'S.M.A.R.T.', gpu: 'GPU',
         zfs: 'ZFS', battery: 'Batterie', read: 'Lecture', write: 'Écriture', healthy: 'OK', warning: 'Avertissement', charging: 'en charge',
-        checks: 'Disponibilité', checksHint: 'Les vérifications s’exécutent chaque minute depuis le tableau de bord. Une notification est envoyée après deux échecs consécutifs.',
-        checkName: 'Nom', checkType: 'Type', checkTarget: 'Cible', checkNotify: 'Notifier', checkAdd: 'Ajouter une vérification',
+        checks: 'Disponibilité', checksHint: 'Les vérifications s’exécutent chaque minute depuis le tableau de bord. Une notification est envoyée après deux échecs consécutifs. Les vérifications désactivées sont suspendues et exclues des rapports quotidiens.',
+        checkName: 'Nom', checkType: 'Type', checkTarget: 'Cible', checkEnabled: 'Activée', checkEnabledLabel: 'Activer la vérification {name}',
+        checkDisabledStatus: 'Désactivée', checkNotify: 'Notifier', checkAdd: 'Ajouter une vérification',
         checkTargetHelp: 'Cible (URL pour HTTP, sinon nom d’hôte ou IP)', checkPort: 'Port (TCP uniquement)',
         checkNotifyOutage: 'Notifier en cas de panne', checkAddButton: 'Ajouter', checkRemove: 'Supprimer',
         noChecks: 'Aucune vérification configurée.', checkPending: 'En attente de la première vérification', checkUp: 'Joignable',
@@ -1460,7 +1700,7 @@
 
       function legend(items) {
         return `<span class="legend">${items.map(([label, color]) => `
-          <span class="legend-item"><span class="legend-dot" style="background:${color}"></span>${label}</span>
+          <span class="legend-item"><span class="legend-dot" style="background:${color}"></span>${escapeHtml(label)}</span>
         `).join('')}</span>`;
       }
 
@@ -1493,6 +1733,16 @@
           const values = Array(count - item.values.length).fill(null).concat(item.values);
           const path = linePath(values, maxValue, plotWidth, plotHeight, 0, 0, minValue);
           const shiftedPath = path.replace(/([ML])([\d.]+),([\d.]+)/g, (_, command, x, y) => `${command}${(Number(x) + left).toFixed(1)},${(Number(y) + top).toFixed(1)}`);
+          const unit = options.suffix || '%';
+          const points = values.map((value, index) => {
+            const number = finite(value);
+            if (number === null) return '';
+            const timestamp = (options.times || chartHistory.times)?.[index];
+            const date = timestamp ? new Date(timestamp).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' }) : '';
+            const incomplete = Boolean((item.incomplete || options.incomplete)?.[index]);
+            const detail = `${date}${date ? ' · ' : ''}${options.host ? `${options.host} · ` : ''}${item.label}: ${new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(number)}${unit}${incomplete ? ` · ${t('historyIncomplete')}` : ''}`;
+            return `<circle class="chart-point-hit" data-tooltip="${escapeHtml(detail)}" cx="${xAt(index)}" cy="${yAt(Math.max(minValue, Math.min(number, maxValue)))}" r="7" tabindex="0" role="img" aria-label="${escapeHtml(detail)}"><title>${escapeHtml(detail)}</title></circle>`;
+          }).join('');
           const markers = values.map((value, index) => {
             const number = finite(value);
             return number !== null && finite(values[index - 1]) === null && finite(values[index + 1]) === null
@@ -1504,7 +1754,7 @@
             return missing[index] && number !== null
               ? `<circle cx="${xAt(index)}" cy="${yAt(Math.max(minValue, Math.min(number, maxValue)))}" r="3" fill="var(--surface-raised)" stroke="${item.color}"><title>${t('historyIncomplete')}</title></circle>` : '';
           }).join('') : '';
-          return `<path class="chart-line" d="${shiftedPath}" stroke="${item.color}"></path>${markers}${gaps}`;
+          return `<path class="chart-line" d="${shiftedPath}" stroke="${item.color}"></path>${markers}${gaps}${points}`;
         }).join('');
 
         return `<section class="panel ${options.className || ''}" data-layout-id="${escapeHtml(options.layoutId || options.className || 'chart')}">
@@ -1516,8 +1766,80 @@
             <svg class="chart-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${title}">
               ${grid}${graphs}${xLabels}
             </svg>
+            <div class="chart-tooltip" role="status" hidden></div>
           </div>
         </section>`;
+      }
+
+      function patchHTML(target, html) {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        patchChildren(target, template.content);
+      }
+
+      function patchKey(node) {
+        if (node.nodeType !== Node.ELEMENT_NODE) return '';
+        return node.getAttribute('data-layout-id') || node.id || '';
+      }
+
+      function patchNode(current, incoming) {
+        if (current.nodeType !== incoming.nodeType ||
+            (current.nodeType === Node.ELEMENT_NODE && current.tagName !== incoming.tagName)) {
+          current.replaceWith(incoming);
+          return incoming;
+        }
+        if (current.nodeType === Node.TEXT_NODE) {
+          if (current.nodeValue !== incoming.nodeValue) current.nodeValue = incoming.nodeValue;
+          return current;
+        }
+        const preservedOpen = current.tagName === 'DETAILS' ? current.open : null;
+        const preservedValue = /^(INPUT|TEXTAREA|SELECT)$/.test(current.tagName) ? current.value : null;
+        for (const attribute of [...current.attributes]) {
+          if (attribute.name !== 'value' && attribute.name !== 'checked' && attribute.name !== 'open') {
+            current.removeAttribute(attribute.name);
+          }
+        }
+        for (const attribute of [...incoming.attributes]) {
+          if (attribute.name !== 'value' && attribute.name !== 'checked' && attribute.name !== 'open') {
+            current.setAttribute(attribute.name, attribute.value);
+          }
+        }
+        patchChildren(current, incoming);
+        if (preservedOpen !== null) current.open = preservedOpen;
+        if (preservedValue !== null) current.value = preservedValue;
+        return current;
+      }
+
+      function patchChildren(currentParent, incomingParent) {
+        const available = [...currentParent.childNodes];
+        const used = new Set();
+        available.filter((node) => node.nodeType === Node.ELEMENT_NODE &&
+          node.matches('[data-layout-drag], [data-layout-resize]')).forEach((node) => used.add(node));
+        let insertionPoint = currentParent.firstChild;
+        for (const incoming of [...incomingParent.childNodes]) {
+          const key = patchKey(incoming);
+          let current = key
+            ? available.find((node) => !used.has(node) && patchKey(node) === key)
+            : null;
+          if (!current) {
+            current = available.find((node) => !used.has(node) && !patchKey(node) &&
+              node.nodeType === incoming.nodeType &&
+              (node.nodeType !== Node.ELEMENT_NODE || node.tagName === incoming.tagName));
+          }
+          if (!current) {
+            current = incoming;
+            currentParent.insertBefore(current, insertionPoint);
+          } else {
+            used.add(current);
+            current = patchNode(current, incoming);
+            if (current !== insertionPoint) currentParent.insertBefore(current, insertionPoint);
+          }
+          insertionPoint = current.nextSibling;
+        }
+        for (const node of available) {
+          if (!used.has(node) && node.parentNode === currentParent &&
+              ![...incomingParent.childNodes].some((incoming) => incoming === node)) node.remove();
+        }
       }
 
       function renderHardware(host) {
@@ -1526,6 +1848,12 @@
         const missing = (label, info) => row(label, `${t('unavailable')}`, 'muted').replace('<span class="hw-value', `<span title="${escapeHtml(info?.reason || '')}" class="hw-value`);
         const rows = [row(t('swap'), host.swap_percent === null || host.swap_percent === undefined ? t('unavailable') : formatPercent(finite(host.swap_percent)),
                           host.swap_percent === null || host.swap_percent === undefined ? 'muted' : '')];
+        const sensorColors = ['#229cff', '#12c9c3', '#a45bff', '#ff9f43', '#ff5c7a', '#8bd450', '#f7d154', '#9aa5b1'];
+        const temperatureSensors = Array.isArray(host.temperature_sensors) ? host.temperature_sensors : [];
+        rows.push(...temperatureSensors.map((sensor, index) => row(
+          `<span class="legend-dot" style="display:inline-block;background:${sensorColors[index % sensorColors.length]}"></span> ${escapeHtml(sensor.name || sensor.id)}${sensor.label && sensor.label !== sensor.name ? ` · ${escapeHtml(sensor.label)}` : ''}`,
+          formatTemperature(finite(sensor.temperature_c))
+        )));
         const io = host.disk_io;
         rows.push(io ? row(t('diskIo'), `${t('read')} ${rate(io.read_bytes_per_s)} · ${t('write')} ${rate(io.write_bytes_per_s)}`) : missing(t('diskIo')));
         const interfaces = Array.isArray(host.network) ? host.network : [];
@@ -1557,10 +1885,11 @@
         return names.map((name) => {
           const host = hosts[name] || {};
           const online = Boolean(host.online);
-          return `<div class="host-row">
+          return `<div id="host-${encodeURIComponent(name)}" class="host-row">
             <div class="host-name-wrap">
               <div class="host-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
               <div class="host-status ${online ? '' : 'offline'}"><span class="dot"></span> ${online ? t('online') : t('offline')}</div>
+              ${online || !host.error ? '' : `<div class="host-error">${escapeHtml(t('hostConnectionError', { error: host.error }))}</div>`}
             </div>
             ${[[t('cpu'), host.cpu_percent, false, ''], [t('ram'), host.ram_percent, false, ''], [t('disk'), host.storage_percent, false, host.storage_error], [t('temperature'), host.temperature_c, true, '']].map(([label, value, isTemperature, reason]) => `
               <div class="host-stat"${reason ? ` title="${escapeHtml(reason)}"` : ''}><span>${label}</span>${online ? (isTemperature ? formatTemperature(finite(value)) : formatPercent(finite(value))) : '—'}</div>
@@ -1617,6 +1946,24 @@
             <td>${network}</td>
           </tr>`;
         }).join('');
+      }
+
+      function renderServiceMetrics(host) {
+        const services = host.services || {};
+        if (!services.available) {
+          return `<div class="empty-row">${t('serviceMonitoringUnavailable')}${services.reason ? `: ${escapeHtml(services.reason)}` : ''}</div>`;
+        }
+        if (!services.targets?.length) return `<div class="empty-row">${t('noProcessTargets')}</div>`;
+        return `<div class="table-wrap"><table>
+          <thead><tr><th>${t('processMonitoring')}</th><th>${t('status')}</th><th>${t('processCount')}</th><th>${t('cpu')}</th><th>${t('ram')}</th></tr></thead>
+          <tbody>${services.targets.map((service) => `<tr>
+            <td>${escapeHtml(service.name)}</td>
+            <td><span class="status-text ${service.status === 'running' ? '' : 'bad'}">${t(['running', 'stopped'].includes(service.status) ? service.status : 'unknown')}</span></td>
+            <td>${Number(service.process_count) || 0}</td>
+            <td>${formatPercent(finite(service.cpu_percent))}</td>
+            <td>${formatBytes(finite(service.ram_bytes))}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>`;
       }
 
       function renderSecurity(hosts) {
@@ -1752,15 +2099,18 @@
           }
 
           let heading = widget.querySelector(':scope > .panel-heading, :scope > .metric-head');
-          if (heading && !heading.querySelector(':scope > .layout-drag-handle')) {
-            const dragHandle = document.createElement('button');
-            dragHandle.type = 'button';
-            dragHandle.className = 'layout-drag-handle';
-            dragHandle.dataset.layoutDrag = '';
+          if (heading) {
+            let dragHandle = heading.querySelector(':scope > .layout-drag-handle');
+            if (!dragHandle) {
+              dragHandle = document.createElement('button');
+              dragHandle.type = 'button';
+              dragHandle.className = 'layout-drag-handle';
+              dragHandle.dataset.layoutDrag = '';
+              dragHandle.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown ArrowLeft ArrowRight');
+              dragHandle.textContent = '⠿';
+            }
             dragHandle.setAttribute('aria-label', t('moveWidget'));
-            dragHandle.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown ArrowLeft ArrowRight');
-            dragHandle.textContent = '⠿';
-            heading.prepend(dragHandle);
+            if (heading.firstElementChild !== dragHandle) heading.prepend(dragHandle);
           }
           if (!widget.querySelector(':scope > .layout-resize-handle')) {
             const resizeHandle = document.createElement('button');
@@ -1888,6 +2238,11 @@
       }
 
       function renderDashboard(hosts, sample = addHistory(hosts)) {
+        const scrollX = window.scrollX;
+        const scrollY = window.scrollY;
+        const nestedScrollPositions = [...document.querySelectorAll('[data-layout-id]')]
+          .filter((element) => element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth)
+          .map((element) => [element, element.scrollLeft, element.scrollTop]);
         const detailStates = new Map([...document.querySelectorAll('#security details')].map((detail) =>
           [JSON.stringify([detail.closest('[data-host]').dataset.host, detail.dataset.detail]), detail.open]));
         latestDashboard = hosts;
@@ -1908,7 +2263,7 @@
         systemState.innerHTML = `<span class="dot"></span>${onlineCount === names.length && names.length ? t('allSystemsOnline') : t('onlineHosts', { online: onlineCount, total: names.length })}`;
         systemState.style.color = onlineCount === names.length && names.length ? 'var(--cyan)' : 'var(--amber)';
 
-        document.querySelector('#app').innerHTML = `
+        patchHTML(document.querySelector('#app'), `
           ${metricCards}
           <section class="panel hosts-panel" id="hosts" data-section="hosts" data-layout-id="hosts">
             <div class="panel-heading"><h2 class="panel-title">${t('hosts')}</h2><span class="panel-meta">${t('hostsOnline', { count: onlineCount })}</span></div>
@@ -1939,7 +2294,14 @@
               <h2 class="panel-title">${t('hardware')} · ${escapeHtml(name)}</h2>
               <span class="panel-meta">${host.online ? t('online') : t('offline')}</span>
             </div>
-            ${host.online ? renderHardware(host) : `<div class="empty-row">${t('hostUnreachable')}</div>`}
+            ${host.online ? renderHardware(host) : `<div class="empty-row">${escapeHtml(t('hostConnectionError', { error: host.error || t('hostUnreachable') }))}</div>`}
+          </section>
+          <section class="panel containers-panel" data-section="services" data-layout-id="services-${encodeURIComponent(name)}">
+            <div class="panel-heading">
+              <h2 class="panel-title">${t('processMonitoring')} · ${escapeHtml(name)}</h2>
+              <span class="panel-meta">${host.online ? t('online') : t('offline')}</span>
+            </div>
+            ${host.online ? renderServiceMetrics(host) : `<div class="empty-row">${t('hostUnreachable')}</div>`}
           </section>`).join('')}
             <section class="panel side-panel" data-layout-id="host-resources">
               <div class="panel-heading">
@@ -1954,7 +2316,7 @@
                 <span class="panel-meta">UFW · Fail2Ban</span>
               </div>
               <div class="security-content">${renderSecurity(hosts)}</div>
-            </section>`;
+            </section>`);
         applyDashboardLayout();
         document.querySelectorAll('#security details').forEach((detail) => {
           const key = JSON.stringify([detail.closest('[data-host]').dataset.host, detail.dataset.detail]);
@@ -1962,6 +2324,20 @@
           detail.open = detailStates.has(key) ? detailStates.get(key) : saved === null ? location.hash === '#security' : saved === 'true';
         });
         applyView();
+        const restoreScroll = () => {
+          const scrollBehavior = document.documentElement.style.scrollBehavior;
+          document.documentElement.style.scrollBehavior = 'auto';
+          window.scrollTo(scrollX, scrollY);
+          document.documentElement.style.scrollBehavior = scrollBehavior;
+          nestedScrollPositions.forEach(([element, left, top]) => {
+            if (element.isConnected) {
+              element.scrollLeft = left;
+              element.scrollTop = top;
+            }
+          });
+        };
+        restoreScroll();
+        requestAnimationFrame(restoreScroll);
       }
 
       async function loadDashboard() {
@@ -1996,6 +2372,7 @@
       let authenticated = false;
       function showLogin(message = '') {
         authenticated = false;
+        Object.keys(providerStatuses).forEach((provider) => delete providerStatuses[provider]);
         latestDashboard = null;
         latestSample = null;
         latestError = null;
@@ -2029,10 +2406,10 @@
 
       function applyView() {
         const view = location.hash.slice(1);
-        const current = ['hosts', 'containers', 'security', 'history', 'checks', 'notifications', 'settings'].includes(view) ? view : 'overview';
+        const current = ['hosts', 'containers', 'security', 'history', 'events', 'checks', 'notifications', 'settings'].includes(view) ? view : 'overview';
         const app = document.querySelector('#app');
         app.dataset.current = current;
-        app.hidden = ['settings', 'notifications', 'history', 'checks'].includes(current);
+        app.hidden = ['settings', 'notifications', 'history', 'events', 'checks'].includes(current);
         document.querySelector('#layout-toolbar').hidden = !authenticated || !['overview', 'history'].includes(current);
         updateLayoutEditState();
         document.querySelector('#layout-reset').hidden = !layoutEditing || !['overview', 'history'].includes(current);
@@ -2040,6 +2417,7 @@
         document.querySelector('#settings-page').hidden = current !== 'settings';
         document.querySelector('#notifications-page').hidden = current !== 'notifications';
         document.querySelector('#history-page').hidden = current !== 'history';
+        document.querySelector('#events-page').hidden = current !== 'events';
         document.querySelectorAll('.nav-link').forEach((link) => {
           const active = link.hash === `#${current}`;
           link.classList.toggle('active', active);
@@ -2064,12 +2442,57 @@
       function updateHistoryHosts(hosts) {
         const select = document.querySelector('#history-host');
         const names = Object.keys(hosts);
+        updateEventHosts(names);
         const oldNames = [...select.options].map((option) => option.value);
         if (names.length === oldNames.length && names.every((name, index) => name === oldNames[index])) return;
         const previous = select.value;
         select.replaceChildren(...names.map((name) => new Option(name, name)));
         if (names.includes(previous)) select.value = previous;
         if (location.hash === '#history') loadHistory();
+      }
+
+      function updateEventHosts(names) {
+        const select = document.querySelector('#events-host');
+        const previous = select.value;
+        if (select.options.length) select.options[0].textContent = t('allHosts');
+        const currentNames = [...select.options].slice(1).map((option) => option.value);
+        if (names.length === currentNames.length && names.every((name, index) => name === currentNames[index])) return;
+        select.replaceChildren(new Option(t('allHosts'), ''), ...names.map((name) => new Option(name, name)));
+        if (names.includes(previous)) select.value = previous;
+        if (location.hash === '#events') loadEvents();
+      }
+
+      async function loadEvents() {
+        const request = ++eventsRequest;
+        const message = document.querySelector('#events-message');
+        message.textContent = t('eventsLoading');
+        try {
+          const params = new URLSearchParams({
+            host: document.querySelector('#events-host').value,
+            type: document.querySelector('#events-type').value,
+            hours: document.querySelector('#events-range').value
+          });
+          const data = await api(`/api/events?${params}`);
+          if (request !== eventsRequest) return;
+          if (!Array.isArray(data.events) || !data.errors || typeof data.errors !== 'object') throw new Error(t('invalidData'));
+          const body = document.querySelector('#events-body');
+          body.innerHTML = data.events.length ? data.events.map((event) => {
+            const timestamp = finite(event.timestamp);
+            const time = timestamp === null ? '—' : new Date(timestamp * 1000).toLocaleString(locale());
+            const kind = { ssh_login: 'sshLogin', ssh_logout: 'sshLogout', fail2ban: 'fail2banEvents', docker: 'dockerEvents' }[event.type] || event.type;
+            const host = String(event.host || '');
+            const details = event.message || event.action || event.name || t('noDetailsAvailable');
+            return `<tr>
+              <td>${escapeHtml(time)}</td><td>${escapeHtml(t(kind))}</td>
+              <td><a href="#hosts" data-host-jump="${escapeHtml(encodeURIComponent(host))}">${escapeHtml(host)}</a></td>
+              <td>${escapeHtml(details)}</td>
+            </tr>`;
+          }).join('') : `<tr><td class="empty-row" colspan="4">${t('eventsNone')}</td></tr>`;
+          const failedHosts = Object.entries(data.errors).map(([host, error]) => `${host}: ${error}`);
+          message.textContent = failedHosts.length ? t('eventErrors', { hosts: failedHosts.join('; ') }) : '';
+        } catch (error) {
+          if (request === eventsRequest) message.textContent = t('requestFailed', { error: error.message });
+        }
       }
 
       function renderHistory(data) {
@@ -2079,32 +2502,102 @@
         document.querySelector('#history-message').textContent = gaps
           ? t('historyGaps', { count: gaps }) : t('historyComplete');
         const times = points.map((point) => point.time * 1000);
-        const options = { times, incomplete, showDate: data.hours > 1 };
-        const temperature = points.map((point) => finite(point.temperature)).filter((value) => value !== null);
-        const min = Math.floor(Math.min(0, ...temperature) / 10) * 10;
-        const max = Math.ceil(Math.max(60, ...temperature) / 10) * 10;
+        const options = { times, incomplete, showDate: data.hours > 1, host: data.host };
+        const sensorSelect = document.querySelector('#history-sensor');
+        const selectedSensor = sensorSelect.value || 'aggregate-max';
+        const sensors = Array.isArray(data.sensors) ? data.sensors : [];
+        const sensorOptions = [
+          new Option(t('highestTemperature'), 'aggregate-max'),
+          new Option(t('averageTemperature'), 'aggregate-average')
+        ];
+        const nameCounts = new Map();
+        sensors.forEach((sensor) => nameCounts.set(sensor.name, (nameCounts.get(sensor.name) || 0) + 1));
+        sensors.forEach((sensor) => {
+          const label = sensor.label && sensor.label !== sensor.name ? `${sensor.name} · ${sensor.label}` : sensor.name;
+          sensorOptions.push(new Option(nameCounts.get(sensor.name) > 1 ? `${label} · ${sensor.id}` : label, sensor.id));
+        });
+        updateSelectOptions(sensorSelect, sensorOptions);
+        if ([...sensorSelect.options].some((option) => option.value === selectedSensor)) sensorSelect.value = selectedSensor;
+        updateContainerHistoryFilter(data);
+        updateServiceHistoryFilter(data);
+        const sensorValues = sensors.map((sensor) => sensor.points || []);
+        let temperatureValues = points.map((point) => finite(point.temperature));
+        let temperatureMissing = points.map((point) => point.missing?.temperature || false);
+        let temperatureName = t('temperature');
+        if (sensorSelect.value === 'aggregate-max' && sensorValues.length) {
+          temperatureValues = points.map((_, index) => {
+            const values = sensorValues.map((series) => finite(series[index]?.temperature)).filter((value) => value !== null);
+            return values.length ? Math.max(...values) : null;
+          });
+          temperatureMissing = points.map((_, index) => sensorValues.some((series) => series[index]?.missing));
+          temperatureName = t('highestTemperature');
+        } else if (sensorSelect.value === 'aggregate-average' && sensorValues.length) {
+          temperatureValues = points.map((_, index) => {
+            const values = sensorValues.map((series) => finite(series[index]?.temperature)).filter((value) => value !== null);
+            return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+          });
+          temperatureMissing = points.map((_, index) => sensorValues.some((series) => series[index]?.missing));
+          temperatureName = t('averageTemperature');
+        } else if (sensorSelect.value && !sensorSelect.value.startsWith('aggregate-')) {
+          const sensor = sensors.find((item) => item.id === sensorSelect.value);
+          if (sensor) {
+            temperatureValues = (sensor.points || []).map((point) => finite(point.temperature));
+            temperatureMissing = (sensor.points || []).map((point) => Boolean(point.missing));
+            temperatureName = sensor.name;
+          }
+        }
+        const temperatures = temperatureValues.filter((value) => value !== null);
+        const min = Math.floor(Math.min(0, ...temperatures) / 10) * 10;
+        const max = Math.ceil(Math.max(60, ...temperatures) / 10) * 10;
         const ticks = Array.from({ length: 5 }, (_, index) => min + (max - min) * index / 4);
-        document.querySelector('#history-charts').innerHTML = renderChart(t('systemResources'), [
-          { label: t('cpu'), color: colors.cpu, values: points.map((point) => point.cpu), incomplete: points.map((point) => point.missing.cpu) },
-          { label: t('ram'), color: colors.ram, values: points.map((point) => point.ram), incomplete: points.map((point) => point.missing.ram) },
-          { label: t('disk'), color: colors.disk, values: points.map((point) => point.disk), incomplete: points.map((point) => point.missing.disk) }
-        ], { ...options, className: 'resource-panel', layoutId: 'history-resources' }) + renderChart(t('temperatureTrend'), [
-          { label: t('temperature'), color: colors.temperature, values: points.map((point) => point.temperature), incomplete: points.map((point) => point.missing.temperature) }
-        ], { ...options, className: 'temperature-panel', layoutId: 'history-temperature', min, max, ticks, suffix: '°' }) + renderContainerHistory(data);
+        const systemVisible = document.querySelector('#history-system-visible').checked;
+        const containerVisible = document.querySelector('#history-container-visible').checked;
+        const serviceVisible = document.querySelector('#history-service-visible').checked;
+        const selectedMetrics = new Set([...document.querySelectorAll('[data-history-metric]:checked')].map((input) => input.dataset.historyMetric));
+        const systemSeries = ['cpu', 'ram', 'disk'].filter((metric) => selectedMetrics.has(metric)).map((metric) => ({
+          label: t(metric), color: colors[metric], values: points.map((point) => point[metric]),
+          incomplete: points.map((point) => Boolean(point.missing?.[metric]))
+        }));
+        let html = '';
+        if (systemVisible) {
+          html += `<section class="panel history-section-heading" data-layout-id="history-system-heading"><div class="panel-heading"><h2 class="panel-title">${t('systemHistory')}</h2></div></section>`;
+          if (systemSeries.length) {
+            html += renderChart(t('systemResources'), systemSeries, { ...options, className: 'resource-panel', layoutId: 'history-resources' });
+          }
+          if (selectedMetrics.has('temperature')) {
+            html += renderChart(t('temperatureTrend'), [
+              { label: temperatureName, color: colors.temperature, values: temperatureValues, incomplete: temperatureMissing }
+            ], { ...options, className: 'temperature-panel', layoutId: 'history-temperature', min, max, ticks, suffix: '°C' });
+          }
+        }
+        if (containerVisible) {
+          html += `<section class="panel history-section-heading" data-layout-id="history-container-heading"><div class="panel-heading"><h2 class="panel-title">${t('containerHistory')}</h2></div></section>`;
+          html += renderContainerHistory(data);
+        }
+        if (serviceVisible) html += renderServiceHistory(data);
+        html += renderHistoryTable(data, selectedMetrics, systemVisible, containerVisible, serviceVisible,
+          temperatureName, temperatureValues, temperatureMissing);
+        patchHTML(document.querySelector('#history-charts'), html);
         applyDashboardLayout(document.querySelector('#history-charts'));
       }
 
       function renderContainerHistory(data) {
-        const containers = Object.entries(data.containerHistory?.containers || {}).slice(0, 8);
+        const allContainers = Object.entries(data.containerHistory?.containers || {});
+        const selectedContainer = document.querySelector('#history-container-filter').value;
+        const containers = allContainers.filter(([name]) => !selectedContainer || name === selectedContainer);
         if (!containers.length) return '';
         const palette = ['#229cff', '#12c9c3', '#a45bff', '#ff9f43', '#ff5c7a', '#8bd450', '#f7d154', '#9aa5b1'];
         const times = [...new Set(containers.flatMap(([, points]) => points.map((point) => point.time)))].sort((a, b) => a - b);
-        const options = { times: times.map((time) => time * 1000), showDate: data.hours > 1 };
+        const options = { times: times.map((time) => time * 1000), showDate: data.hours > 1, host: data.host };
         const series = (key, scale = 1) => containers.map(([name, points], index) => {
           const byTime = new Map(points.map((point) => [point.time, finite(point[key])]));
-          return { label: escapeHtml(name), color: palette[index], values: times.map((time) => {
+          const byPoint = new Map(points.map((point) => [point.time, point]));
+          return { label: name, color: palette[index], values: times.map((time) => {
             const value = byTime.get(time);
             return value === null || value === undefined ? null : value / scale;
+          }), incomplete: times.map((time) => {
+            const point = byPoint.get(time);
+            return !point || Boolean(point.missing?.[key]);
           }) };
         });
         const scaled = (key, scale, minimumMax) => {
@@ -2113,15 +2606,257 @@
           const top = max <= 100 ? Math.ceil(max / 10) * 10 : Math.ceil(max / 100) * 100;
           return [all, { max: top, ticks: Array.from({ length: 5 }, (_, index) => Math.round(top * index / 4)) }];
         };
-        const [cpu, cpuScale] = scaled('cpu', 1, 100);
-        const [ram, ramScale] = scaled('ram', 1, 100);
-        const [rx, rxScale] = scaled('rx', 1024, 10);
-        const [tx, txScale] = scaled('tx', 1024, 10);
+        const selectedMetrics = new Set([...document.querySelectorAll('[data-container-metric]:checked')].map((input) => input.dataset.containerMetric));
         const panel = { ...options, className: 'history-container-panel' };
-        return renderChart(t('containerCpu'), cpu, { ...panel, ...cpuScale, layoutId: 'history-container-cpu' })
-          + renderChart(t('containerRam'), ram, { ...panel, ...ramScale, layoutId: 'history-container-ram' })
-          + renderChart(t('containerRx'), rx, { ...panel, ...rxScale, suffix: ' KB/s', layoutId: 'history-container-rx' })
-          + renderChart(t('containerTx'), tx, { ...panel, ...txScale, suffix: ' KB/s', layoutId: 'history-container-tx' });
+        const charts = [];
+        if (selectedMetrics.has('cpu')) {
+          const [series, scale] = scaled('cpu', 1, 100);
+          charts.push(renderChart(t('containerCpu'), series, { ...panel, ...scale, layoutId: 'history-container-cpu' }));
+        }
+        if (selectedMetrics.has('ram')) {
+          const [series, scale] = scaled('ram', 1, 100);
+          charts.push(renderChart(t('containerRam'), series, { ...panel, ...scale, layoutId: 'history-container-ram' }));
+        }
+        if (selectedMetrics.has('rx')) {
+          const [series, scale] = scaled('rx', 1024, 10);
+          charts.push(renderChart(t('containerRx'), series, { ...panel, ...scale, suffix: ' KB/s', layoutId: 'history-container-rx' }));
+        }
+        if (selectedMetrics.has('tx')) {
+          const [series, scale] = scaled('tx', 1024, 10);
+          charts.push(renderChart(t('containerTx'), series, { ...panel, ...scale, suffix: ' KB/s', layoutId: 'history-container-tx' }));
+        }
+        return charts.join('');
+      }
+
+      function updateContainerHistoryFilter(data) {
+        const select = document.querySelector('#history-container-filter');
+        const entries = Object.keys(data.containerHistory?.containers || {}).sort();
+        updateSelectOptions(select, [new Option(t('allContainers'), ''), ...entries.map((name) => new Option(name, name))]);
+      }
+
+      function updateServiceHistoryFilter(data) {
+        const select = document.querySelector('#history-service-filter');
+        const selected = select.value;
+        const entries = Object.keys(data.servicesHistory?.services || {}).sort();
+        updateSelectOptions(select, [new Option(t('allServices'), ''), ...entries.map((name) => new Option(name, name))]);
+        if (entries.includes(selected)) select.value = selected;
+      }
+
+      function renderServiceHistory(data) {
+        const entries = Object.entries(data.servicesHistory?.services || {});
+        const selected = document.querySelector('#history-service-filter').value;
+        const services = entries.filter(([name]) => !selected || name === selected);
+        if (!services.length) return '';
+        const palette = ['#229cff', '#12c9c3', '#a45bff', '#ff9f43', '#ff5c7a', '#8bd450', '#f7d154', '#9aa5b1'];
+        const times = [...new Set(services.flatMap(([, points]) => points.map((point) => point.time)))].sort((a, b) => a - b);
+        const options = { times: times.map((time) => time * 1000), showDate: data.hours > 1, host: data.host, className: 'history-container-panel' };
+        const values = (field, scale) => services.map(([name, points], index) => {
+          const byTime = new Map(points.map((point) => [point.time, point]));
+          return {
+            label: name, color: palette[index % palette.length],
+            values: times.map((time) => finite(byTime.get(time)?.[field]) === null ? null : finite(byTime.get(time)?.[field]) / scale),
+            incomplete: times.map((time) => !byTime.has(time) || Boolean(byTime.get(time)?.missing?.[field === 'ram_bytes' ? 'ram' : field]))
+          };
+        });
+        const cpu = values('cpu', 1);
+        const cpuMax = Math.max(100, Math.ceil(Math.max(0, ...cpu.flatMap((item) => item.values.filter((value) => value !== null))) / 10) * 10);
+        const ram = values('ram_bytes', 1024 ** 3);
+        const ramMax = Math.max(1, Math.ceil(Math.max(0, ...ram.flatMap((item) => item.values.filter((value) => value !== null))) * 2) / 2);
+        return `<section class="panel history-section-heading" data-layout-id="history-services-heading"><div class="panel-heading"><h2 class="panel-title">${t('serviceHistory')}</h2></div></section>` +
+          renderChart(t('serviceCpu'), cpu, { ...options, max: cpuMax, ticks: Array.from({ length: 5 }, (_, index) => Math.round(cpuMax * index / 4)), layoutId: 'history-service-cpu' }) +
+          renderChart(t('serviceRam'), ram, { ...options, max: ramMax, ticks: Array.from({ length: 5 }, (_, index) => Number((ramMax * index / 4).toFixed(1))), suffix: ' GiB', layoutId: 'history-service-ram' });
+      }
+
+      function renderHistoryTable(data, selectedMetrics, systemVisible, containerVisible, serviceVisible,
+        temperatureName, temperatureValues, temperatureMissing) {
+        const rows = [];
+        const metricUnits = { cpu: '%', ram: '%', disk: '%' };
+        if (systemVisible) {
+          data.points.forEach((point, index) => {
+            const timestamp = new Date(point.time * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
+            for (const metric of ['cpu', 'ram', 'disk']) {
+              const value = finite(point[metric]);
+              if (!selectedMetrics.has(metric)) continue;
+              rows.push([timestamp, data.host, t(metric), metricUnits[metric], value,
+                value === null || point.missing?.[metric]]);
+            }
+            if (selectedMetrics.has('temperature')) {
+              const value = finite(temperatureValues[index]);
+              rows.push([timestamp, data.host, temperatureName, '°C', value,
+                value === null || temperatureMissing[index]]);
+            }
+          });
+        }
+        if (containerVisible) {
+          const selectedContainer = document.querySelector('#history-container-filter').value;
+          const selectedContainerMetrics = new Set([...document.querySelectorAll('[data-container-metric]:checked')].map((input) => input.dataset.containerMetric));
+          const containers = data.containerHistory?.containers || {};
+          for (const [name, points] of Object.entries(containers)) {
+            if (selectedContainer && name !== selectedContainer) continue;
+            for (const point of points) {
+              const timestamp = new Date(point.time * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
+              for (const metric of ['cpu', 'ram', 'rx', 'tx']) {
+                if (!selectedContainerMetrics.has(metric)) continue;
+                const value = finite(point[metric]);
+                rows.push([timestamp, `${data.host}/${name}`, t(metric === 'rx' ? 'received' : metric === 'tx' ? 'sent' : metric),
+                  metric === 'rx' || metric === 'tx' ? 'bytes/s' : '%', value,
+                  value === null || point.missing?.[metric]]);
+              }
+            }
+          }
+        }
+        if (serviceVisible) {
+          const selectedService = document.querySelector('#history-service-filter').value;
+          for (const [name, points] of Object.entries(data.servicesHistory?.services || {})) {
+            if (selectedService && selectedService !== name) continue;
+            for (const point of points) {
+              const timestamp = new Date(point.time * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
+              for (const [field, label, unit, missingKey, scale] of [
+                ['cpu', t('serviceCpu'), '%', 'cpu', 1],
+                ['ram_bytes', t('serviceRam'), 'GiB', 'ram', 1024 ** 3],
+                ['process_count', t('processCount'), '', null, 1]
+              ]) {
+                const rawValue = finite(point[field]);
+                if (rawValue !== null) rows.push([timestamp, `${data.host}/${name}`, label, unit, rawValue / scale,
+                  missingKey ? Boolean(point.missing?.[missingKey]) : false]);
+              }
+            }
+          }
+        }
+        if (!rows.length) return '';
+        return `<section class="panel" data-layout-id="history-table">
+          <div class="panel-heading"><h2 class="panel-title">${t('historyTable')}</h2></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>${t('eventTime')}</th><th>${t('historyHost')}</th><th>${t('metric')}</th><th>${t('value')}</th><th>${t('status')}</th></tr></thead>
+            <tbody>${rows.map(([time, host, metric, unit, value, missing]) => `<tr>
+              <td>${escapeHtml(time)}</td><td>${escapeHtml(host)}</td><td>${escapeHtml(metric)}</td>
+              <td>${value === null ? '—' : `${new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(value)} ${unit}`}</td>
+              <td>${missing ? t('historyIncomplete') : t('completeSamples')}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </section>`;
+      }
+
+      function updateSelectOptions(select, options) {
+        const selected = select.value;
+        const sameValues = select.options.length === options.length &&
+          options.every((option, index) => select.options[index].value === option.value);
+        if (!sameValues) {
+          select.replaceChildren(...options);
+        } else {
+          options.forEach((option, index) => { select.options[index].textContent = option.textContent; });
+        }
+        if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+      }
+
+      function exportHistory() {
+        if (!historyData) return;
+        if (!historyHasActiveSelection()) {
+          document.querySelector('#history-message').textContent = t('noExportSelection');
+          return;
+        }
+        const selectedMetrics = [...document.querySelectorAll('[data-history-metric]:checked')].map((input) => input.dataset.historyMetric);
+        const selectedContainerMetrics = [...document.querySelectorAll('[data-container-metric]:checked')].map((input) => input.dataset.containerMetric);
+        const systemVisible = document.querySelector('#history-system-visible').checked;
+        const containerVisible = document.querySelector('#history-container-visible').checked;
+        const serviceVisible = document.querySelector('#history-service-visible').checked;
+        const rows = [];
+        const host = historyData.host;
+        const sensorSelect = document.querySelector('#history-sensor');
+        if (systemVisible) {
+          for (const point of historyData.points) {
+            for (const metric of selectedMetrics) {
+              if (metric === 'temperature') continue;
+              if (finite(point[metric]) !== null) rows.push([new Date(point.time * 1000).toISOString(), host, metric, '%', point[metric]]);
+            }
+          }
+          if (selectedMetrics.includes('temperature')) {
+            const sensors = historyData.sensors || [];
+            const sensor = sensors.find((item) => item.id === sensorSelect.value);
+            const points = sensor?.points || [];
+            for (let index = 0; index < historyData.points.length; index++) {
+              let value = finite(historyData.points[index].temperature);
+              let name = t('temperature');
+              if (sensorSelect.value === 'aggregate-max' && sensors.length) {
+                const values = sensors.map((item) => finite(item.points?.[index]?.temperature)).filter((item) => item !== null);
+                value = values.length ? Math.max(...values) : null;
+                name = t('highestTemperature');
+              } else if (sensorSelect.value === 'aggregate-average' && sensors.length) {
+                const values = sensors.map((item) => finite(item.points?.[index]?.temperature)).filter((item) => item !== null);
+                value = values.length ? values.reduce((sum, item) => sum + item, 0) / values.length : null;
+                name = t('averageTemperature');
+              } else if (sensor) {
+                value = finite(points[index]?.temperature);
+                name = sensor.name;
+              }
+              if (value !== null) rows.push([new Date(historyData.points[index].time * 1000).toISOString(), host, name, '°C', value]);
+            }
+          }
+        }
+        if (containerVisible) {
+          const containers = historyData.containerHistory?.containers || {};
+          const selectedContainer = document.querySelector('#history-container-filter').value;
+          for (const [name, points] of Object.entries(containers)) {
+            if (selectedContainer && name !== selectedContainer) continue;
+            for (const point of points) {
+              for (const metric of selectedContainerMetrics) {
+                if (finite(point[metric]) !== null) rows.push([
+                  new Date(point.time * 1000).toISOString(), `${host}/${name}`, metric,
+                  metric === 'rx' || metric === 'tx' ? 'bytes/s' : '%', point[metric]
+                ]);
+              }
+            }
+          }
+        }
+        if (serviceVisible) {
+          const selectedService = document.querySelector('#history-service-filter').value;
+          for (const [name, points] of Object.entries(historyData.servicesHistory?.services || {})) {
+            if (selectedService && selectedService !== name) continue;
+            for (const point of points) {
+              const timestamp = new Date(point.time * 1000).toISOString();
+              if (finite(point.cpu) !== null) rows.push([timestamp, `${host}/${name}`, t('serviceCpu'), '%', point.cpu]);
+              if (finite(point.ram_bytes) !== null) rows.push([timestamp, `${host}/${name}`, t('serviceRam'), 'GiB', point.ram_bytes / 1024 ** 3]);
+              if (finite(point.process_count) !== null) rows.push([timestamp, `${host}/${name}`, t('processCount'), '', point.process_count]);
+            }
+          }
+        }
+        if (!rows.length) {
+          document.querySelector('#history-message').textContent = t('noExportSelection');
+          return;
+        }
+        const csvEscape = (value) => `"${String(value).replaceAll('"', '""')}"`;
+        const metadata = [
+          ['# created_at', new Date().toISOString()],
+          [`# ${t('historyHost')}`, host],
+          [`# ${t('historyRange')}`, `${historyData.hours} h`],
+          [`# ${t('activeFilters')}`, [
+            ...(systemVisible ? selectedMetrics : []),
+            ...(containerVisible ? selectedContainerMetrics : []),
+            ...(systemVisible && selectedMetrics.includes('temperature')
+              ? [`${t('historySensor')}: ${sensorSelect.options[sensorSelect.selectedIndex]?.text || ''}`] : []),
+            ...(containerVisible ? [`${t('historyContainer')}: ${document.querySelector('#history-container-filter').selectedOptions[0]?.text || ''}`] : []),
+            ...(serviceVisible ? [`${t('historyService')}: ${document.querySelector('#history-service-filter').selectedOptions[0]?.text || ''}`] : [])
+          ].join(', ')]
+        ].map((row) => row.map(csvEscape).join(','));
+        const csv = [...metadata, ['eventTime', 'historyHost', 'metric', 'unit', 'value'].map((key) => csvEscape(t(key))).join(','),
+          ...rows.map((row) => row.map(csvEscape).join(','))].join('\r\n');
+        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        const safeHost = host.replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'host';
+        link.download = `nodesentinel-${safeHost}-${historyData.hours}h.csv`;
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+
+      function historyHasActiveSelection() {
+        const systemSelected = document.querySelector('#history-system-visible').checked &&
+          document.querySelector('[data-history-metric]:checked');
+        const containerSelected = document.querySelector('#history-container-visible').checked &&
+          document.querySelector('[data-container-metric]:checked');
+        const serviceSelected = document.querySelector('#history-service-visible').checked &&
+          Object.keys(historyData?.servicesHistory?.services || {}).length > 0;
+        return Boolean(systemSelected || containerSelected || serviceSelected);
       }
 
       async function loadHistory() {
@@ -2129,19 +2864,23 @@
         const host = document.querySelector('#history-host').value;
         const message = document.querySelector('#history-message');
         historyData = null;
-        document.querySelector('#history-charts').replaceChildren();
         if (!host) {
           message.textContent = t('historyNoHosts');
+          patchHTML(document.querySelector('#history-charts'), '');
           return;
         }
         message.textContent = t('historyLoading');
         try {
           const params = new URLSearchParams({ host, hours: document.querySelector('#history-range').value });
-          const data = await api(`/api/history?${params}`);
-          const containerHistory = await api(`/api/history/containers?${params}`).catch(() => null);
+          const [data, containerHistory, servicesHistory] = await Promise.all([
+            api(`/api/history?${params}`),
+            api(`/api/history/containers?${params}`),
+            api(`/api/history/services?${params}`)
+          ]);
           if (request !== historyRequest) return;
           if (!Array.isArray(data.points)) throw new Error(t('invalidData'));
           data.containerHistory = containerHistory;
+          data.servicesHistory = servicesHistory;
           historyData = data;
           renderHistory(data);
         } catch (error) {
@@ -2153,6 +2892,8 @@
         const message = document.querySelector('#telegram-message');
         try {
           const settings = await api('/api/telegram');
+          providerStatuses.telegram = settings;
+          renderProviderStatuses();
           const form = document.querySelector('#telegram-form');
           form.elements.enabled.checked = settings.enabled;
           form.elements.chat_id.value = settings.chat_id;
@@ -2163,6 +2904,8 @@
           setProviderPause(message, settings.delivery_paused);
           return true;
         } catch (error) {
+          providerStatuses.telegram = { error: error.message };
+          renderProviderStatuses();
           message.textContent = t('requestFailed', { error: error.message });
           return false;
         }
@@ -2189,11 +2932,30 @@
           try {
             const path = provider === 'telegram' ? '/api/telegram' : `/api/notifications/${provider}`;
             const settings = await api(path);
+            providerStatuses[provider] = settings;
             setProviderPause(message, settings.delivery_paused);
           } catch (error) {
-            message.textContent = t('requestFailed', { error: error.message });
+            providerStatuses[provider] = { error: error.message };
+            if (message) message.textContent = t('requestFailed', { error: error.message });
           }
         }));
+        renderProviderStatuses();
+      }
+
+      function renderProviderStatuses() {
+        const list = document.querySelector('#provider-status-list');
+        if (!list) return;
+        const labels = { telegram: 'Telegram', discord: 'Discord', ntfy: 'Ntfy', pushover: 'Pushover',
+          email: 'E-Mail (SMTP)', webhook: 'Webhook', gotify: 'Gotify' };
+        patchHTML(list, ['telegram', ...editableProviders].map((provider) => {
+          const status = providerStatuses[provider];
+          if (!status) return `<li>${labels[provider]} · ${t('loadingStatus')}</li>`;
+          if (status.error) return `<li><span class="status-text bad">${labels[provider]} · ${escapeHtml(t('providerStatusError', { error: status.error }))}</span></li>`;
+          const text = status.delivery_paused ? t('providerPausedStatus')
+            : status.enabled ? t('providerActive') : t('providerDisabled');
+          return `<li><span class="status-text ${status.delivery_paused ? 'bad' : status.enabled ? '' : 'muted'}">
+            <span class="dot"></span>${labels[provider]} · ${text}</span></li>`;
+        }).join(''));
       }
 
       function showNotificationProvider() {
@@ -2208,6 +2970,8 @@
         const message = form.querySelector('[role="status"]');
         try {
           const settings = await api(`/api/notifications/${provider}`);
+          providerStatuses[provider] = settings;
+          renderProviderStatuses();
           form.elements.enabled.checked = settings.enabled;
           form.querySelectorAll('[name="events"]').forEach((input) => { input.checked = settings.events.includes(input.value); });
           form.querySelectorAll('input[type="password"]').forEach((input) => { input.value = ''; });
@@ -2226,6 +2990,8 @@
           setProviderPause(message, settings.delivery_paused);
           return true;
         } catch (error) {
+          providerStatuses[provider] = { error: error.message };
+          renderProviderStatuses();
           message.textContent = t('requestFailed', { error: error.message });
           return false;
         }
@@ -2240,6 +3006,12 @@
           form.elements.hardware_enabled.checked = settings.hardware_enabled;
           form.elements.daily_report.checked = settings.daily_report;
           form.elements.daily_report_time.value = settings.daily_report_time;
+          form.elements.event_retention_days.value = settings.event_retention_days;
+          form.elements.minimum_duration_seconds.value = settings.minimum_duration_seconds;
+          form.elements.recovery_duration_seconds.value = settings.recovery_duration_seconds;
+          form.elements.baseline_enabled.checked = settings.baseline_enabled;
+          form.elements.baseline_hours.value = settings.baseline_hours;
+          form.elements.baseline_minimum_delta.value = settings.baseline_minimum_delta;
           const container = document.querySelector('#thresholds');
           container.replaceChildren();
           Object.entries(settings.thresholds).forEach(([name, value]) => {
@@ -2258,27 +3030,102 @@
             label.append(text, input);
             container.append(label);
           });
+          const sensorContainer = document.querySelector('#sensor-alert-settings');
+          sensorContainer.replaceChildren();
+          Object.entries(settings.sensor_settings || {}).forEach(([host, sensors]) => {
+            if (!sensors.length) return;
+            const group = document.createElement('fieldset');
+            const legend = document.createElement('legend');
+            legend.textContent = host;
+            group.append(legend);
+            sensors.forEach((sensor) => {
+              const row = document.createElement('div');
+              row.className = 'sensor-alert-row';
+              row.dataset.sensorHost = host;
+              row.dataset.sensorId = sensor.id;
+              const title = document.createElement('strong');
+              title.textContent = `${sensor.name} (${sensor.id})`;
+              const enabledLabel = document.createElement('label');
+              enabledLabel.className = 'check';
+              const enabled = document.createElement('input');
+              enabled.type = 'checkbox';
+              enabled.checked = sensor.enabled;
+              enabled.dataset.sensorEnabled = '';
+              const enabledText = document.createElement('span');
+              enabledText.textContent = t('sensorAlertEnabled');
+              enabledLabel.append(enabled, enabledText);
+              row.append(title, enabledLabel);
+              [
+                [t('threshold'), sensor.threshold, 'threshold'],
+                [t('recoveryThreshold'), sensor.recovery_threshold, 'recovery_threshold'],
+                [t('minimumAlertDuration'), sensor.minimum_duration_seconds, 'minimum_duration_seconds'],
+                [t('recoveryDuration'), sensor.recovery_duration_seconds, 'recovery_duration_seconds']
+              ].forEach(([labelText, value, field]) => {
+                const label = document.createElement('label');
+                const text = document.createElement('span');
+                text.textContent = labelText;
+                const input = document.createElement('input');
+                input.type = 'number';
+                input.min = field === 'minimum_duration_seconds' ? '0' : field === 'recovery_duration_seconds' ? '1' : '-50';
+                input.max = field.includes('duration') ? '3600' : '150';
+                input.step = field.includes('duration') ? '1' : '0.1';
+                input.required = true;
+                input.dataset.sensorSetting = field;
+                input.value = value;
+                label.append(text, input);
+                row.append(label);
+              });
+              group.append(row);
+            });
+            sensorContainer.append(group);
+          });
           message.textContent = '';
         } catch (error) {
           message.textContent = t('requestFailed', { error: error.message });
         }
       }
 
+      async function loadBackups() {
+        const select = document.querySelector('#backup-select');
+        const message = document.querySelector('#backup-message');
+        try {
+          const response = await api('/api/backups');
+          const previous = select.value;
+          const backups = Array.isArray(response.backups) ? response.backups : [];
+          updateSelectOptions(select, [
+            new Option(t('selectBackup'), ''),
+            ...backups.map((backup) => new Option(
+              `${new Date(backup.created_at).toLocaleString(locale())} · ${formatBytes(backup.size_bytes)}`,
+              backup.id
+            ))
+          ]);
+          if (backups.some((backup) => backup.id === previous)) select.value = previous;
+          const hasBackups = backups.length > 0;
+          document.querySelector('#backup-download').disabled = !hasBackups;
+          document.querySelector('#backup-restore').disabled = !hasBackups;
+          message.textContent = hasBackups ? '' : t('backupEmpty');
+        } catch (error) {
+          message.textContent = t('backupFailed', { error: error.message });
+        }
+      }
+
       function renderChecks() {
         const body = document.querySelector('#checks-body');
         if (!checksList.length) {
-          body.innerHTML = `<tr><td class="empty-row" colspan="6">${t('noChecks')}</td></tr>`;
+          body.innerHTML = `<tr><td class="empty-row" colspan="7">${t('noChecks')}</td></tr>`;
           return;
         }
         body.innerHTML = checksList.map((check, index) => {
           const status = check.status;
-          const text = !status ? t('checkPending')
+          const enabled = check.enabled !== false;
+          const text = !enabled ? t('checkDisabledStatus') : !status ? t('checkPending')
             : status.ok ? `${t('checkUp')}${status.latency_ms === null ? '' : ` · ${status.latency_ms} ms`}`
             : `${status.down ? t('checkDown') : t('checkFailing')}${status.error ? ` · ${status.error}` : ''}`;
           const target = check.type === 'tcp' ? `${check.target}:${check.port}` : check.target;
           return `<tr>
             <td>${escapeHtml(check.name)}</td><td>${escapeHtml(check.type.toUpperCase())}</td><td>${escapeHtml(target)}</td>
-            <td><span class="status-text ${status && !status.ok ? 'bad' : ''}"><span class="dot"></span> ${escapeHtml(text)}</span></td>
+            <td><input type="checkbox" data-toggle-check="${index}" aria-label="${escapeHtml(t('checkEnabledLabel', { name: check.name }))}" ${enabled ? 'checked' : ''}></td>
+            <td><span class="status-text ${enabled && status && !status.ok ? 'bad' : ''}"><span class="dot"></span> ${escapeHtml(text)}</span></td>
             <td>${check.notify ? '✓' : '—'}</td>
             <td><button type="button" data-remove-check="${index}">${t('checkRemove')}</button></td>
           </tr>`;
@@ -2297,7 +3144,9 @@
       async function saveChecks(checks) {
         const message = document.querySelector('#checks-message');
         try {
-          await api('/api/checks', 'PUT', { checks: checks.map(({ name, type, target, port, notify }) => ({ name, type, target, port, notify })) });
+          await api('/api/checks', 'PUT', { checks: checks.map(({ name, type, target, port, notify, enabled }) => ({
+            name, type, target, port, notify, enabled: enabled !== false
+          })) });
           message.textContent = t('saved');
           await loadChecks();
           return true;
@@ -2314,8 +3163,9 @@
         document.querySelector('#dashboard-layout').hidden = false;
         applyView();
         await Promise.all([loadDashboard(), loadTelegram(), loadMonitoring(), loadChecks(),
-                           ...editableProviders.map(loadProvider)]);
+                           loadBackups(), ...editableProviders.map(loadProvider)]);
         if (authenticated && location.hash === '#history') await loadHistory();
+        if (authenticated && location.hash === '#events') await loadEvents();
       }
 
       document.querySelector('#login-form').addEventListener('submit', async (event) => {
@@ -2344,6 +3194,43 @@
           showLogin(t('passwordChanged'));
         } catch (error) {
           document.querySelector('#password-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+
+      document.querySelector('#backup-create').addEventListener('click', async (event) => {
+        const button = event.currentTarget;
+        const message = document.querySelector('#backup-message');
+        button.disabled = true;
+        try {
+          const backup = await api('/api/backups', 'POST', {});
+          await loadBackups();
+          document.querySelector('#backup-select').value = backup.id;
+          message.textContent = t('backupCreated');
+        } catch (error) {
+          message.textContent = t('backupFailed', { error: error.message });
+        } finally {
+          button.disabled = false;
+        }
+      });
+
+      document.querySelector('#backup-download').addEventListener('click', () => {
+        const id = document.querySelector('#backup-select').value;
+        if (!id) return;
+        const link = document.createElement('a');
+        link.href = `/api/backups/${encodeURIComponent(id)}`;
+        link.download = id;
+        link.click();
+      });
+
+      document.querySelector('#backup-restore').addEventListener('click', async () => {
+        const id = document.querySelector('#backup-select').value;
+        if (!id || !window.confirm(t('confirmRestore'))) return;
+        const message = document.querySelector('#backup-message');
+        try {
+          await api('/api/backups/restore', 'POST', { id });
+          message.textContent = t('backupRestoreScheduled');
+        } catch (error) {
+          message.textContent = t('backupFailed', { error: error.message });
         }
       });
 
@@ -2430,8 +3317,19 @@
         const form = event.currentTarget;
         const type = form.elements.type.value;
         const check = { name: form.elements.name.value, type, target: form.elements.target.value,
-                        port: type === 'tcp' ? Number(form.elements.port.value) || null : null, notify: form.elements.notify.checked };
+                        port: type === 'tcp' ? Number(form.elements.port.value) || null : null,
+                        notify: form.elements.notify.checked, enabled: true };
         if (await saveChecks([...checksList, check])) form.reset();
+      });
+      document.querySelector('#checks-body').addEventListener('change', async (event) => {
+        const toggle = event.target.closest('[data-toggle-check]');
+        if (!toggle) return;
+        const index = Number(toggle.dataset.toggleCheck);
+        if (!Number.isInteger(index) || index < 0 || index >= checksList.length) return;
+        const saved = await saveChecks(checksList.map((check, itemIndex) => ({
+          ...check, enabled: itemIndex === index ? toggle.checked : check.enabled !== false
+        })));
+        if (!saved) await loadChecks();
       });
       document.querySelector('#checks-body').addEventListener('click', (event) => {
         const button = event.target.closest('[data-remove-check]');
@@ -2449,7 +3347,24 @@
             hardware_enabled: form.elements.hardware_enabled.checked,
             daily_report: form.elements.daily_report.checked,
             daily_report_time: form.elements.daily_report_time.value,
-            thresholds: Object.fromEntries([...form.querySelectorAll('[data-host]')].map((input) => [input.dataset.host, Number(input.value)]))
+            event_retention_days: Number(form.elements.event_retention_days.value),
+            minimum_duration_seconds: Number(form.elements.minimum_duration_seconds.value),
+            recovery_duration_seconds: Number(form.elements.recovery_duration_seconds.value),
+            baseline_enabled: form.elements.baseline_enabled.checked,
+            baseline_hours: Number(form.elements.baseline_hours.value),
+            baseline_minimum_delta: Number(form.elements.baseline_minimum_delta.value),
+            thresholds: Object.fromEntries([...form.querySelectorAll('[data-host]')].map((input) => [input.dataset.host, Number(input.value)])),
+            sensor_settings: [...form.querySelectorAll('.sensor-alert-row')].reduce((result, row) => {
+              const value = (field) => Number(row.querySelector(`[data-sensor-setting="${field}"]`).value);
+              result[row.dataset.sensorHost] ||= {};
+              result[row.dataset.sensorHost][row.dataset.sensorId] = {
+                enabled: row.querySelector('[data-sensor-enabled]').checked,
+                threshold: value('threshold'), recovery_threshold: value('recovery_threshold'),
+                minimum_duration_seconds: value('minimum_duration_seconds'),
+                recovery_duration_seconds: value('recovery_duration_seconds')
+              };
+              return result;
+            }, {})
           });
           message.textContent = t('saved');
         } catch (error) {
@@ -2474,7 +3389,10 @@
       window.addEventListener('hashchange', () => {
         applyView();
         if (authenticated && location.hash === '#history') loadHistory();
+        if (authenticated && location.hash === '#events') loadEvents();
         if (authenticated && location.hash === '#checks') loadChecks();
+        if (authenticated && location.hash === '#settings') loadBackups();
+        if (authenticated && location.hash === '#notifications') loadMonitoring();
         if (authenticated && location.hash === '#notifications') refreshProviderStatus();
         document.querySelectorAll('#security details').forEach((detail) => {
           detail.open = location.hash === '#security';
@@ -2483,6 +3401,39 @@
       });
       document.querySelector('#history-host').addEventListener('change', loadHistory);
       document.querySelector('#history-range').addEventListener('change', loadHistory);
+      ['#events-host', '#events-type', '#events-range'].forEach((selector) => {
+        document.querySelector(selector).addEventListener('change', loadEvents);
+      });
+      document.querySelector('#events-page').addEventListener('click', (event) => {
+        const link = event.target.closest('[data-host-jump]');
+        if (!link) return;
+        const hostID = `host-${link.dataset.hostJump}`;
+        event.preventDefault();
+        location.hash = '#hosts';
+        requestAnimationFrame(() => document.getElementById(hostID)?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+      });
+      document.querySelector('#history-sensor').addEventListener('change', () => {
+        if (historyData) renderHistory(historyData);
+      });
+      document.querySelector('#history-container-filter').addEventListener('change', () => {
+        if (historyData) renderHistory(historyData);
+      });
+      document.querySelector('#history-service-filter').addEventListener('change', () => {
+        if (historyData) renderHistory(historyData);
+      });
+      document.querySelectorAll('[data-history-metric], [data-container-metric], #history-system-visible, #history-container-visible, #history-service-visible')
+        .forEach((input) => input.addEventListener('change', () => {
+          if (historyData) renderHistory(historyData);
+        }));
+      document.querySelector('#history-export').addEventListener('click', exportHistory);
+      document.querySelector('#history-print').addEventListener('click', () => {
+        if (!historyData) return;
+        if (!historyHasActiveSelection()) {
+          document.querySelector('#history-message').textContent = t('noExportSelection');
+          return;
+        }
+        window.print();
+      });
       function saveSecurityDetail(detail) {
         const key = JSON.stringify([detail.closest('[data-host]').dataset.host, detail.dataset.detail]);
         sessionStorage.setItem(`nodesentinel-security:${location.hash || '#overview'}:${key}`, String(detail.open));
@@ -2522,17 +3473,44 @@
         });
         if (historyData) renderHistory(historyData);
         else if (!document.querySelector('#history-host').value) document.querySelector('#history-message').textContent = t('historyNoHosts');
+        updateEventHosts(Object.keys(latestDashboard || {}));
+        renderProviderStatuses();
+        if (authenticated && location.hash === '#events') loadEvents();
         document.querySelectorAll('[data-threshold-host]').forEach((label) => {
           label.textContent = `${label.dataset.thresholdHost}: ${t('threshold')}`;
         });
         updateTimestamp();
-        renderChecks(); renderDashboard(latestDashboard, latestSample);
+        renderChecks();
         if (latestDashboard) renderDashboard(latestDashboard, latestSample);
         if (latestError) {
           document.querySelector('#system-state').innerHTML = `<span class="dot"></span>${t('connectionError')}`;
           document.querySelector('#error-banner').textContent = t('dashboardUpdateError', { error: latestError });
         }
       });
+
+      function showChartTooltip(target) {
+        const point = target instanceof Element ? target.closest('.chart-point-hit') : null;
+        if (!point) return;
+        const tooltip = point.closest('.panel')?.querySelector('.chart-tooltip');
+        if (!tooltip) return;
+        tooltip.textContent = point.dataset.tooltip;
+        tooltip.hidden = false;
+      }
+
+      function hideChartTooltip(target) {
+        const point = target instanceof Element ? target.closest('.chart-point-hit') : null;
+        if (!point || document.activeElement === point) return;
+        const tooltip = point.closest('.panel')?.querySelector('.chart-tooltip');
+        if (tooltip) tooltip.hidden = true;
+      }
+
+      document.addEventListener('pointerover', (event) => showChartTooltip(event.target));
+      document.addEventListener('pointerout', (event) => {
+        if (event.relatedTarget?.closest?.('.chart-point-hit') === event.target) return;
+        hideChartTooltip(event.target);
+      });
+      document.addEventListener('focusin', (event) => showChartTooltip(event.target));
+      document.addEventListener('focusout', (event) => hideChartTooltip(event.target));
 
       applyTranslations();
       api('/api/auth/status').then((status) => {
@@ -2541,6 +3519,7 @@
       }).catch((error) => showLogin(t('requestFailed', { error: error.message })));
       setInterval(() => { if (authenticated) loadDashboard(); }, 15000);
       setInterval(() => { if (authenticated && location.hash === '#history' && !layoutPointer) loadHistory(); }, 60000);
+      setInterval(() => { if (authenticated && location.hash === '#events') loadEvents(); }, 30000);
       setInterval(() => { if (authenticated && location.hash === '#notifications') refreshProviderStatus(); }, 15000);
     </script>
   </body>
