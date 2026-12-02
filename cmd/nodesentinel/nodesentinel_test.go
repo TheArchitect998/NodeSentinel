@@ -588,6 +588,19 @@ func TestBackupRestoreRestoresSettingsAndBothDatabases(t *testing.T) {
 	}
 }
 
+func TestBackupEntryNameRejectsPathTraversal(t *testing.T) {
+	for _, name := range []string{
+		"../manifest.json",
+		`..\manifest.json`,
+		"/manifest.json",
+		`C:\manifest.json`,
+	} {
+		if safeName, ok := backupEntryName(name); ok {
+			t.Errorf("backupEntryName(%q) = %q, true; want rejection", name, safeName)
+		}
+	}
+}
+
 func TestBackupRestoreMigratesLegacySQLiteData(t *testing.T) {
 	stateDir := t.TempDir()
 	metricsDB, err := openSQLite(filepath.Join(stateDir, "metrics.sqlite3"))

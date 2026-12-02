@@ -357,34 +357,47 @@ func validateBackupArchive(stateDir, path string) error {
 	return err
 }
 
+func backupEntryName(name string) (string, bool) {
+	switch name {
+	case backupManifestFile:
+		return backupManifestFile, true
+	case backupSettingsFile:
+		return backupSettingsFile, true
+	case backupMetricsFile:
+		return backupMetricsFile, true
+	case backupMonitoringFile:
+		return backupMonitoringFile, true
+	default:
+		return "", false
+	}
+}
+
 func extractBackup(path, destination string) (backupManifest, error) {
 	reader, err := zip.OpenReader(path)
 	if err != nil {
 		return backupManifest{}, fmt.Errorf("open archive: %w", err)
 	}
 	defer reader.Close()
-	allowed := map[string]bool{
-		backupManifestFile: true, backupSettingsFile: true, backupMetricsFile: true, backupMonitoringFile: true,
-	}
 	found := map[string]bool{}
 	var manifest backupManifest
 	for _, file := range reader.File {
-		if file.FileInfo().IsDir() || !allowed[file.Name] || found[file.Name] {
+		name, ok := backupEntryName(file.Name)
+		if file.FileInfo().IsDir() || !ok || found[name] {
 			return backupManifest{}, errors.New("archive contains unexpected or duplicate files")
 		}
 		if file.UncompressedSize64 > uint64(maxBackupEntrySize) {
 			return backupManifest{}, errors.New("archive entry exceeds the size limit")
 		}
-		if (file.Name == backupManifestFile && file.UncompressedSize64 > 1<<20) ||
-			(file.Name == backupSettingsFile && file.UncompressedSize64 > 16<<20) {
+		if (name == backupManifestFile && file.UncompressedSize64 > 1<<20) ||
+			(name == backupSettingsFile && file.UncompressedSize64 > 16<<20) {
 			return backupManifest{}, errors.New("archive metadata exceeds the size limit")
 		}
-		found[file.Name] = true
+		found[name] = true
 		source, err := file.Open()
 		if err != nil {
 			return backupManifest{}, fmt.Errorf("read archive entry: %w", err)
 		}
-		targetPath := filepath.Join(destination, file.Name)
+		targetPath := filepath.Join(destination, name)
 		target, err := os.OpenFile(targetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err != nil {
 			source.Close()
@@ -396,7 +409,7 @@ func extractBackup(path, destination string) (backupManifest, error) {
 			written > maxBackupEntrySize {
 			return backupManifest{}, errors.New("archive entry is truncated or invalid")
 		}
-		if file.Name == backupManifestFile {
+		if name == backupManifestFile {
 			data, err := os.ReadFile(targetPath)
 			if err != nil {
 				return backupManifest{}, err
