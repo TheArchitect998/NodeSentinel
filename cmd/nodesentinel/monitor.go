@@ -20,7 +20,7 @@ import (
 )
 
 func (d *dashboard) startBackground(ctx context.Context) {
-	for _, worker := range []func(context.Context){d.historyLoop, d.notificationLoop, d.monitoringLoop, d.checksLoop} {
+	for _, worker := range []func(context.Context){d.historyLoop, d.notificationLoop, d.monitoringLoop, d.checksLoop, d.backupLoop} {
 		d.background.Add(1)
 		go func(worker func(context.Context)) {
 			defer d.background.Done()
@@ -164,6 +164,30 @@ func (d *dashboard) monitorOnce(ctx context.Context, now time.Time) error {
 		return err
 	}
 	monitoring := objectAt(settings, "monitoring")
+	retentionDays := intValue(monitoring["event_retention_days"], 30)
+	if retentionDays < 1 || retentionDays > 3650 {
+		return errors.New("event retention must be between 1 and 3650 days")
+	}
+	minimumDuration := intValue(monitoring["minimum_duration_seconds"], 300)
+	recoveryDuration := intValue(monitoring["recovery_duration_seconds"], 300)
+	baselineHours := intValue(monitoring["baseline_hours"], 24)
+	baselineDelta := floatValue(monitoring["baseline_minimum_delta"], 5)
+	if minimumDuration < 0 || minimumDuration > 3600 || recoveryDuration < 1 || recoveryDuration > 3600 ||
+		baselineHours < 1 || baselineHours > 168 || math.IsNaN(baselineDelta) || math.IsInf(baselineDelta, 0) ||
+		baselineDelta < 0 || baselineDelta > 100 {
+		return errors.New("temperature alert settings are outside their supported ranges")
+	}
+	retentionCutoff := now.Unix() - int64(retentionDays)*24*60*60
+	if _, err := d.store.monitorDB.Exec(`DELETE FROM events WHERE time < ?`, retentionCutoff); err != nil {
+		return err
+	}
+	cutoffDay := now.AddDate(0, 0, -retentionDays).Format("2006-01-02")
+	if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_reports WHERE day < ?`, cutoffDay); err != nil {
+		return err
+	}
+	if _, err := d.store.monitorDB.Exec(`DELETE FROM reports WHERE day < ?`, cutoffDay); err != nil {
+		return err
+	}
 	activeProviders := enabledProviders(settings)
 	active := len(activeProviders) > 0 && (boolValue(monitoring["temperature_enabled"]) ||
 		boolValue(monitoring["hardware_enabled"]) || boolValue(monitoring["daily_report"]))
@@ -178,6 +202,9 @@ func (d *dashboard) monitorOnce(ctx context.Context, now time.Time) error {
 	}
 	if !boolValue(monitoring["temperature_enabled"]) {
 		if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_temperatures`); err != nil {
+			return err
+		}
+		if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_sensor_temperatures`); err != nil {
 			return err
 		}
 	}
@@ -200,17 +227,7 @@ func (d *dashboard) monitorOnce(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.store.monitorDB.Exec(`DELETE FROM events WHERE time < ?`, unix-90_000)
-	if err != nil {
-		return err
-	}
-	cutoffDay := now.AddDate(0, 0, -31).Format("2006-01-02")
-	_, err = d.store.monitorDB.Exec(`DELETE FROM provider_reports WHERE day < ?`, cutoffDay)
-	if err != nil {
-		return err
-	}
-	_, err = d.store.monitorDB.Exec(`DELETE FROM reports WHERE day < ?`, cutoffDay)
-	return err
+	return nil
 }
 
 func (d *dashboard) collectReportEvents(ctx context.Context, now int64, reportStartedAt float64) error {
@@ -295,70 +312,289 @@ func (d *dashboard) collectReportEvents(ctx context.Context, now int64, reportSt
 	return nil
 }
 
-func (d *dashboard) collectTemperatures(ctx context.Context, monitoring map[string]any, activeProviders map[string]map[string]any, now time.Time) error {
-	thresholds := objectAt(monitoring, "thresholds")
-	for name, item := range d.agents {
-		var sampleTime, temperature float64
-		err := d.store.monitorDB.QueryRow(`SELECT time, temperature FROM samples WHERE host=? ORDER BY time DESC LIMIT 1`, name).
-			Scan(&sampleTime, &temperature)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && now.Sub(time.Unix(int64(sampleTime), 0)) >= 5*time.Minute) {
-			data, fetchErr := d.fetchMetrics(ctx, name, item)
-			if fetchErr != nil {
-				log.Printf("Temperature monitoring failed for %s: %s", name, notificationError(fetchErr))
-				continue
-			}
-			value, ok := finiteNumber(data["temperature_c"])
-			if !ok {
-				log.Printf("Temperature monitoring failed for %s: temperature unavailable", name)
-				continue
-			}
-			temperature, sampleTime = value, float64(now.Unix())
-			if _, err := d.store.monitorDB.Exec(`INSERT INTO samples VALUES (?, ?, ?)`, name, sampleTime, temperature); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
+type temperatureReading struct {
+	id          string
+	name        string
+	time        time.Time
+	temperature float64
+}
+
+type sensorAlertState struct {
+	above      bool
+	aboveSince time.Time
+	belowSince time.Time
+}
+
+func advanceSensorAlert(state sensorAlertState, temperature, threshold, recoveryThreshold float64,
+	minimumDuration, recoveryDuration time.Duration, now, sampleTime time.Time) (sensorAlertState, string) {
+	if temperature > threshold {
+		state.belowSince = time.Time{}
+		if state.above {
+			return state, ""
 		}
-		if !boolValue(monitoring["temperature_enabled"]) {
+		if state.aboveSince.IsZero() {
+			state.aboveSince = sampleTime
+			if state.aboveSince.After(now) {
+				state.aboveSince = now
+			}
+		}
+		if now.Sub(state.aboveSince) >= minimumDuration {
+			state.above = true
+			state.aboveSince = time.Time{}
+			return state, "alert"
+		}
+		return state, ""
+	}
+	if !state.above {
+		state.aboveSince = time.Time{}
+		state.belowSince = time.Time{}
+		return state, ""
+	}
+	if temperature > recoveryThreshold {
+		state.belowSince = time.Time{}
+		return state, ""
+	}
+	if state.belowSince.IsZero() {
+		state.belowSince = sampleTime
+		if state.belowSince.After(now) {
+			state.belowSince = now
+		}
+	}
+	if now.Sub(state.belowSince) >= recoveryDuration {
+		state.above = false
+		state.aboveSince = time.Time{}
+		state.belowSince = time.Time{}
+		return state, "recovered"
+	}
+	return state, ""
+}
+
+func latestSensorReadings(db *sql.DB, host string, now time.Time) ([]temperatureReading, error) {
+	rows, err := db.Query(`SELECT metrics.sensor, metrics.name, metrics.time, metrics.temperature
+		FROM temperature_metrics AS metrics
+		JOIN (SELECT sensor, MAX(time) AS latest FROM temperature_metrics WHERE host=? GROUP BY sensor) AS latest
+		ON metrics.sensor=latest.sensor AND metrics.time=latest.latest
+		WHERE metrics.host=? ORDER BY metrics.sensor`, host, host)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	readings := []temperatureReading{}
+	for rows.Next() {
+		var reading temperatureReading
+		var timestamp int64
+		if err := rows.Scan(&reading.id, &reading.name, &timestamp, &reading.temperature); err != nil {
+			return nil, err
+		}
+		reading.time = time.Unix(timestamp, 0)
+		reading.name = strings.Join(strings.Fields(reading.name), " ")
+		if !validSensorIdentifier(reading.id) || reading.name == "" || len(reading.name) > 128 ||
+			now.Sub(reading.time) < 0 || now.Sub(reading.time) >= 5*time.Minute ||
+			math.IsNaN(reading.temperature) || math.IsInf(reading.temperature, 0) {
 			continue
 		}
-		threshold := floatValue(thresholds[name], 45)
-		above := temperature > threshold
-		for provider, providerSettings := range activeProviders {
-			if d.deliveryPaused(provider, providerSettings) {
+		readings = append(readings, reading)
+	}
+	return readings, rows.Err()
+}
+
+func sensorReadingsFromMetrics(raw any, now time.Time) []temperatureReading {
+	items, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	readings := make([]temperatureReading, 0, len(items))
+	for _, item := range items {
+		sensor, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, name := stringValue(sensor["id"]), stringValue(sensor["name"])
+		name = strings.Join(strings.Fields(name), " ")
+		temperature, valid := finiteNumber(sensor["temperature_c"])
+		if !valid || !validSensorIdentifier(id) || name == "" || len(name) > 128 {
+			continue
+		}
+		readings = append(readings, temperatureReading{id: id, name: name, time: now, temperature: temperature})
+	}
+	return readings
+}
+
+func (d *dashboard) sensorBaseline(host, sensor string, sampleTime time.Time, hours int) (float64, bool, error) {
+	var average sql.NullFloat64
+	var count int
+	err := d.store.db.QueryRow(`SELECT AVG(temperature), COUNT(*) FROM temperature_metrics
+		WHERE host=? AND sensor=? AND time>=? AND time<?`,
+		host, sensor, sampleTime.Add(-time.Duration(hours)*time.Hour).Unix(), sampleTime.Unix()).Scan(&average, &count)
+	if err != nil {
+		return 0, false, err
+	}
+	return average.Float64, average.Valid && count >= 3, nil
+}
+
+func (d *dashboard) collectTemperatures(ctx context.Context, monitoring map[string]any,
+	activeProviders map[string]map[string]any, now time.Time) error {
+	if !boolValue(monitoring["temperature_enabled"]) {
+		return nil
+	}
+	thresholds := objectAt(monitoring, "thresholds")
+	configuredSensors := objectAt(monitoring, "sensor_settings")
+	minimumDuration := time.Duration(intValue(monitoring["minimum_duration_seconds"], 300)) * time.Second
+	recoveryDuration := time.Duration(intValue(monitoring["recovery_duration_seconds"], 300)) * time.Second
+	baselineEnabled := boolValue(monitoring["baseline_enabled"])
+	baselineHours := intValue(monitoring["baseline_hours"], 24)
+	baselineMinimumDelta := floatValue(monitoring["baseline_minimum_delta"], 5)
+
+	for host, rawSensors := range configuredSensors {
+		sensors, ok := rawSensors.(map[string]any)
+		if !ok {
+			continue
+		}
+		for sensorID, rawSettings := range sensors {
+			settings, ok := rawSettings.(map[string]any)
+			enabled, configured := settings["enabled"]
+			if ok && configured && !boolValue(enabled) {
+				if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_sensor_temperatures WHERE host=? AND sensor=?`,
+					host, sensorID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	for host, item := range d.agents {
+		readings, err := latestSensorReadings(d.store.db, host, now)
+		if err != nil {
+			return err
+		}
+		var sampleTime, aggregateTemperature float64
+		sampleErr := d.store.monitorDB.QueryRow(`SELECT time, temperature FROM samples WHERE host=? ORDER BY time DESC LIMIT 1`,
+			host).Scan(&sampleTime, &aggregateTemperature)
+		if errors.Is(sampleErr, sql.ErrNoRows) || sampleErr == nil && now.Sub(time.Unix(int64(sampleTime), 0)) >= 5*time.Minute {
+			data, fetchErr := d.fetchMetrics(ctx, host, item)
+			if fetchErr == nil {
+				if temperature, ok := finiteNumber(data["temperature_c"]); ok {
+					aggregateTemperature, sampleTime = temperature, float64(now.Unix())
+					if _, err := d.store.monitorDB.Exec(`INSERT INTO samples VALUES (?, ?, ?)`, host, sampleTime, aggregateTemperature); err != nil {
+						return err
+					}
+					sampleErr = nil
+				}
+				if fetched := sensorReadingsFromMetrics(data["temperature_sensors"], now); len(fetched) > 0 {
+					readings = fetched
+				} else if _, sensorFieldPresent := data["temperature_sensors"]; sensorFieldPresent {
+					readings = fetched
+				} else if len(readings) == 0 {
+					log.Printf("Temperature monitoring failed for %s: sensor metrics unavailable", host)
+				}
+			} else {
+				log.Printf("Temperature monitoring failed for %s: %s", host, notificationError(fetchErr))
+			}
+		} else if sampleErr != nil {
+			return sampleErr
+		}
+		if len(readings) == 0 {
+			if sampleErr == nil && now.Sub(time.Unix(int64(sampleTime), 0)) < 5*time.Minute {
+				readings = []temperatureReading{{id: "__aggregate__", name: host,
+					time: time.Unix(int64(sampleTime), 0), temperature: aggregateTemperature}}
+			}
+		}
+
+		for _, reading := range readings {
+			hostSettings := objectAt(configuredSensors, host)
+			sensorSettings := objectAt(hostSettings, reading.id)
+			enabled := true
+			if value, exists := sensorSettings["enabled"]; exists {
+				enabled = boolValue(value)
+			}
+			if !enabled {
+				if _, err := d.store.monitorDB.Exec(`DELETE FROM provider_sensor_temperatures WHERE host=? AND sensor=?`,
+					host, reading.id); err != nil {
+					return err
+				}
 				continue
 			}
-			var oldAbove int
-			var lastSent float64
-			err := d.store.monitorDB.QueryRow(`SELECT above, last_sent FROM provider_temperatures WHERE host=? AND provider=?`,
-				name, provider).Scan(&oldAbove, &lastSent)
-			hasState := err == nil
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
+			threshold := floatValue(sensorSettings["threshold"], floatValue(thresholds[host], 45))
+			recoveryThreshold := floatValue(sensorSettings["recovery_threshold"], math.Max(-50, threshold-2))
+			sensorMinimumDuration := time.Duration(intValue(sensorSettings["minimum_duration_seconds"],
+				int(minimumDuration/time.Second))) * time.Second
+			sensorRecoveryDuration := time.Duration(intValue(sensorSettings["recovery_duration_seconds"],
+				int(recoveryDuration/time.Second))) * time.Second
+			baselineDetails := ""
+			if baselineEnabled && reading.id != "__aggregate__" {
+				baseline, available, err := d.sensorBaseline(host, reading.id, reading.time, baselineHours)
+				if err != nil {
+					return err
+				}
+				if !available {
+					continue
+				}
+				threshold = math.Max(threshold, baseline+baselineMinimumDelta)
+				baselineDetails = fmt.Sprintf(" (Basiswert: %.1f°C, Abweichung: %.1f°C über %d h)",
+					baseline, reading.temperature-baseline, baselineHours)
 			}
-			if hasState && lastSent < math.Max(numberValue(monitoring["temperature_started_at"]), numberValue(providerSettings["enabled_at"])) {
-				hasState = false
-			}
-			message := ""
-			switch {
-			case above && (!hasState || oldAbove == 0):
-				message = fmt.Sprintf("⚠️ Warnung: Temperatur des %s überschritten!\nAktuell: %.1f°C (Schwelle: %g°C)", name, temperature, threshold)
-			case above && now.Sub(time.Unix(int64(lastSent), 0)) >= 5*time.Minute:
-				message = fmt.Sprintf("🌡️ Aktuelle Temperatur des %s: %.1f°C (Schwelle: %g°C)", name, temperature, threshold)
-			case !above && hasState && oldAbove != 0:
-				message = fmt.Sprintf("✅ Temperatur des %s wieder normal.\nAktuell: %.1f°C (Schwelle: %g°C)", name, temperature, threshold)
-			}
-			if message == "" {
-				continue
-			}
-			if err := d.sendNotification(ctx, provider, providerSettings, message); err != nil {
-				log.Printf("Temperature notification failed for %s (%s): %s", name, provider, notificationError(err))
-				continue
-			}
-			_, err = d.store.monitorDB.Exec(`INSERT OR REPLACE INTO provider_temperatures VALUES (?, ?, ?, ?)`,
-				name, provider, above, now.Unix())
-			if err != nil {
-				return err
+			for provider, providerSettings := range activeProviders {
+				if d.deliveryPaused(provider, providerSettings) {
+					continue
+				}
+				var above int
+				var aboveSince, belowSince sql.NullInt64
+				var lastSent int64
+				err := d.store.monitorDB.QueryRow(`SELECT above, above_since, below_since, last_sent
+					FROM provider_sensor_temperatures WHERE host=? AND sensor=? AND provider=?`,
+					host, reading.id, provider).Scan(&above, &aboveSince, &belowSince, &lastSent)
+				state := sensorAlertState{above: above != 0}
+				if aboveSince.Valid {
+					state.aboveSince = time.Unix(aboveSince.Int64, 0)
+				}
+				if belowSince.Valid {
+					state.belowSince = time.Unix(belowSince.Int64, 0)
+				}
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				enabledAt := math.Max(numberValue(monitoring["temperature_started_at"]), numberValue(providerSettings["enabled_at"]))
+				sampleTime := reading.time
+				if enabledAt > float64(sampleTime.Unix()) {
+					sampleTime = time.Unix(int64(enabledAt), 0)
+				}
+				next, action := advanceSensorAlert(state, reading.temperature, threshold, recoveryThreshold,
+					sensorMinimumDuration, sensorRecoveryDuration, now, sampleTime)
+				if action == "" && state.above && lastSent > 0 && now.Sub(time.Unix(lastSent, 0)) >= 5*time.Minute {
+					action = "reminder"
+				}
+				message := ""
+				switch action {
+				case "alert":
+					message = fmt.Sprintf("⚠️ Warnung: %s auf %s liegt seit mindestens %d Sekunden über dem Grenzwert.\nAktuell: %.1f°C (Schwelle: %g°C)%s",
+						reading.name, host, int(sensorMinimumDuration/time.Second), reading.temperature, threshold, baselineDetails)
+				case "recovered":
+					message = fmt.Sprintf("✅ %s auf %s ist nach %d Sekunden Erholung wieder im Normalbereich.\nAktuell: %.1f°C (Rücksetzschwelle: %g°C)",
+						reading.name, host, int(sensorRecoveryDuration/time.Second), reading.temperature, recoveryThreshold)
+				case "reminder":
+					message = fmt.Sprintf("🌡️ %s auf %s weiterhin erhöht.\nAktuell: %.1f°C (Schwelle: %g°C)%s",
+						reading.name, host, reading.temperature, threshold, baselineDetails)
+				}
+				if message != "" {
+					if err := d.sendNotification(ctx, provider, providerSettings, message); err != nil {
+						log.Printf("Temperature notification failed for %s (%s): %s", host, provider, notificationError(err))
+						next = state
+					} else {
+						lastSent = now.Unix()
+					}
+				}
+				var nextAboveSince, nextBelowSince any
+				if !next.aboveSince.IsZero() {
+					nextAboveSince = next.aboveSince.Unix()
+				}
+				if !next.belowSince.IsZero() {
+					nextBelowSince = next.belowSince.Unix()
+				}
+				if _, err := d.store.monitorDB.Exec(`INSERT OR REPLACE INTO provider_sensor_temperatures
+					(host, sensor, provider, above, above_since, below_since, last_sent) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+					host, reading.id, provider, next.above, nextAboveSince, nextBelowSince, lastSent); err != nil {
+					return err
+				}
 			}
 		}
 	}

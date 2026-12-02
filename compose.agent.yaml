@@ -21,6 +21,12 @@ services:
       # Docker status and events: enable this and the Docker socket below.
       # NODESENTINEL_ENABLE_DOCKER: "1"
 
+      # Optional host process monitoring; match exact process names from /proc.
+      # Example: "duplicati=duplicati-server,nextcloud=php-fpm|apache2"
+      # NODESENTINEL_MONITORED_PROCESSES: "${NODESENTINEL_MONITORED_PROCESSES:-}"
+      # Enable host process visibility through the existing read-only /proc mount:
+      # HOST_PROC: /host/proc
+
       # Journal: enable this and mount only the host journal directory below.
       # Details: https://nodesentinel.de/docs/docker/#zusätzliche-hostquellen
       # NODESENTINEL_ENABLE_JOURNAL: "1"
