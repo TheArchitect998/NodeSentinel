@@ -125,10 +125,11 @@ vulnerabilities: please report privately (see SECURITY.md above).
 
 ## Version and Release Notes
 
-**Current stable version: `v2.4.3`**
+**Current stable version: `v2.4.4`**
 
-Version `v2.4.3` adds the new NodeSentinel logo and shortcut icons for browsers,
-desktop, and iPhone home screens. Changes, known limitations, and previous
+Version `v2.4.4` adds per-sensor alert and recovery thresholds and delays,
+host-process monitoring with history, automatic backups and validated restores,
+and daily reachability reports. Changes, known limitations, and previous
 versions are available in the
 [GitHub releases](https://github.com/TheArchitect998/NodeSentinel/releases)
 and [version tags](https://github.com/TheArchitect998/NodeSentinel/tags).
