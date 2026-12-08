@@ -138,12 +138,12 @@ vulnerabilities: please report privately (see SECURITY.md above).
 
 ## Version and Release Notes
 
-**Current stable version: `v2.4.5`**
+**Current stable version: `v2.4.6`**
 
-Version `v2.4.5` adds optional OIDC login, administrator-managed user and
-server access, selectable history charts, and redesigned reachability
-notifications. Changes, known limitations, and previous versions are available
-in the
+Version `v2.4.6` updates the OIDC dependency to address reported security
+vulnerabilities. It also limits RSA keys accepted when parsing JWKs to 4096
+bits by default. Changes, known limitations, and previous versions are
+available in the
 [GitHub releases](https://github.com/TheArchitect998/NodeSentinel/releases)
 and [version tags](https://github.com/TheArchitect998/NodeSentinel/tags).
 
