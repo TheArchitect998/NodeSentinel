@@ -62,12 +62,16 @@ type agentConfig struct {
 }
 
 type dashboardConfig struct {
-	Agents      map[string]agentConfig `json:"agents"`
-	AgentKey    string                 `json:"agent_key"`
-	StateDir    string                 `json:"state_dir"`
-	PollSeconds int                    `json:"poll_seconds"`
-	BindHost    string                 `json:"bind_host"`
-	BindPort    int                    `json:"bind_port"`
+	Agents           map[string]agentConfig `json:"agents"`
+	AgentKey         string                 `json:"agent_key"`
+	StateDir         string                 `json:"state_dir"`
+	PollSeconds      int                    `json:"poll_seconds"`
+	BindHost         string                 `json:"bind_host"`
+	BindPort         int                    `json:"bind_port"`
+	OIDCIssuerURL    string                 `json:"-"`
+	OIDCClientID     string                 `json:"-"`
+	OIDCClientSecret string                 `json:"-"`
+	OIDCRedirectURL  string                 `json:"-"`
 }
 
 type dashboardStore struct {
@@ -83,7 +87,12 @@ type dashboard struct {
 	agentKey      string
 	pollInterval  time.Duration
 	mu            sync.Mutex
-	sessions      map[string]time.Time
+	sessions      map[string]authSession
+	oidcStates    map[string]oidcState
+	oidc          *oidcRuntime
+	oidcConfig    dashboardConfig
+	oidcEnabled   bool
+	oidcInitMu    sync.Mutex
 	loginAttempts map[string][]time.Time
 	providerState map[string]providerFailure
 	providerLocks map[string]*sync.Mutex
@@ -111,6 +120,11 @@ func runDashboard() error {
 	}
 	defer store.close()
 	service := newDashboard(store, cfg)
+	service.oidcConfig = cfg
+	service.oidcEnabled, err = validateOIDCConfig(cfg)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer func() {
 		stop()
@@ -128,11 +142,15 @@ func runDashboard() error {
 
 func readDashboardConfig() (dashboardConfig, error) {
 	cfg := dashboardConfig{
-		Agents:      map[string]agentConfig{},
-		StateDir:    env("STATE_DIR", "/opt/nodesentinel/state"),
-		BindHost:    env("DASHBOARD_HOST", "0.0.0.0"),
-		BindPort:    8888,
-		PollSeconds: 15,
+		Agents:           map[string]agentConfig{},
+		StateDir:         env("STATE_DIR", "/opt/nodesentinel/state"),
+		BindHost:         env("DASHBOARD_HOST", "0.0.0.0"),
+		BindPort:         8888,
+		PollSeconds:      15,
+		OIDCIssuerURL:    env("OIDC_ISSUER_URL", ""),
+		OIDCClientID:     env("OIDC_CLIENT_ID", ""),
+		OIDCClientSecret: env("OIDC_CLIENT_SECRET", ""),
+		OIDCRedirectURL:  env("OIDC_REDIRECT_URL", ""),
 	}
 	if raw := env("DASHBOARD_PORT", ""); raw != "" {
 		port, err := strconv.Atoi(raw)
@@ -220,7 +238,8 @@ func newDashboard(store *dashboardStore, cfg dashboardConfig) *dashboard {
 	return &dashboard{
 		store: store, agents: cfg.Agents, agentKey: cfg.AgentKey,
 		pollInterval: time.Duration(cfg.PollSeconds) * time.Second,
-		sessions:     make(map[string]time.Time), loginAttempts: make(map[string][]time.Time),
+		sessions:     make(map[string]authSession), oidcStates: make(map[string]oidcState),
+		loginAttempts: make(map[string][]time.Time),
 		providerState: make(map[string]providerFailure), checkStatus: make(map[string]map[string]any),
 		providerLocks: make(map[string]*sync.Mutex),
 		checkFailures: make(map[string]int), checkIdentity: make(map[string]string), hardwareCheck: make(map[string]time.Time),
@@ -465,8 +484,14 @@ func (d *dashboard) handler() http.Handler {
 	}
 	mux.HandleFunc("GET /api/auth/status", d.authStatus)
 	mux.HandleFunc("POST /api/auth/login", d.login)
+	mux.HandleFunc("GET /api/auth/oidc/login", d.beginOIDCLogin)
+	mux.HandleFunc("GET /api/auth/oidc/callback", d.completeOIDCLogin)
 	mux.HandleFunc("POST /api/auth/logout", d.logout)
 	mux.HandleFunc("POST /api/auth/password", d.changePassword)
+	mux.HandleFunc("GET /api/users", d.getUsers)
+	mux.HandleFunc("POST /api/users", d.createUser)
+	mux.HandleFunc("PUT /api/users", d.updateUser)
+	mux.HandleFunc("DELETE /api/users", d.deleteUser)
 	mux.HandleFunc("GET /api/telegram", d.getTelegram)
 	mux.HandleFunc("PUT /api/telegram", d.setTelegram)
 	mux.HandleFunc("GET /api/notifications/{provider}", d.getProvider)
@@ -500,9 +525,24 @@ func (d *dashboard) protectAPI(next http.Handler) http.Handler {
 					return
 				}
 			}
-			if r.URL.Path != "/api/auth/status" && r.URL.Path != "/api/auth/login" &&
-				r.URL.Path != "/api/agent/connect" && !d.requireSession(w, r) {
-				return
+			public := r.URL.Path == "/api/auth/status" || r.URL.Path == "/api/auth/login" ||
+				r.URL.Path == "/api/auth/oidc/login" || r.URL.Path == "/api/auth/oidc/callback" ||
+				r.URL.Path == "/api/agent/connect"
+			if !public {
+				user, authenticated, err := d.sessionForRequest(r)
+				if err != nil {
+					writeError(w, http.StatusInternalServerError, "Cannot validate dashboard session")
+					return
+				}
+				if !authenticated {
+					writeError(w, http.StatusUnauthorized, "Authentication required")
+					return
+				}
+				if !user.isAdmin() && !allowedUserAPI(r.Method, r.URL.Path) {
+					writeError(w, http.StatusForbidden, "Administrator access required")
+					return
+				}
+				r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, user))
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -512,22 +552,6 @@ func (d *dashboard) protectAPI(next http.Handler) http.Handler {
 func sameOrigin(origin, host string) bool {
 	parsed, err := url.Parse(origin)
 	return err == nil && parsed.Host == host
-}
-
-func (d *dashboard) requireSession(w http.ResponseWriter, r *http.Request) bool {
-	cookie, err := r.Cookie(sessionCookieName)
-	if err == nil {
-		d.mu.Lock()
-		expiry := d.sessions[cookie.Value]
-		if expiry.After(time.Now()) {
-			d.mu.Unlock()
-			return true
-		}
-		delete(d.sessions, cookie.Value)
-		d.mu.Unlock()
-	}
-	writeError(w, http.StatusUnauthorized, "Authentication required")
-	return false
 }
 
 func (d *dashboard) index(w http.ResponseWriter, r *http.Request) {
@@ -551,12 +575,22 @@ func (d *dashboard) authStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Cannot read dashboard settings")
 		return
 	}
-	cookie, _ := r.Cookie(sessionCookieName)
-	d.mu.Lock()
-	authenticated := cookie != nil && d.sessions[cookie.Value].After(time.Now())
-	d.mu.Unlock()
+	user, authenticated, err := d.sessionForRequest(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Cannot validate dashboard session")
+		return
+	}
 	_, configured := settings["password"]
-	writeJSON(w, http.StatusOK, map[string]bool{"configured": configured, "authenticated": authenticated})
+	response := map[string]any{
+		"configured": configured, "authenticated": authenticated, "oidc_enabled": d.oidcEnabled,
+	}
+	if authenticated {
+		response["user"] = map[string]any{
+			"email": user.Email, "name": user.Name, "role": user.Role,
+			"is_admin": user.isAdmin(), "local_admin": user.LocalAdmin,
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
@@ -597,30 +631,17 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(d.loginAttempts, address)
-	for token, expiry := range d.sessions {
-		if !expiry.After(now) {
-			delete(d.sessions, token)
-		}
-	}
-	token, err := randomToken(32)
-	if err != nil {
-		d.mu.Unlock()
+	d.mu.Unlock()
+	if err := d.createSession(w, r, authenticatedUser{Role: "admin", Name: "Administrator", LocalAdmin: true}); err != nil {
 		writeError(w, http.StatusInternalServerError, "Cannot create session")
 		return
 	}
-	d.sessions[token] = now.Add(sessionDuration)
-	d.mu.Unlock()
-	secure := r.TLS != nil || trustedProxy(r.RemoteAddr) && r.Header.Get("X-Forwarded-Proto") == "https"
-	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: token, Path: "/", MaxAge: int(sessionDuration.Seconds()),
-		HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (d *dashboard) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		d.mu.Lock()
-		delete(d.sessions, cookie.Value)
-		d.mu.Unlock()
+		d.deleteSession(cookie.Value)
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -1533,9 +1554,17 @@ func (d *dashboard) fetchAgent(ctx context.Context, name string, item agentConfi
 
 func (d *dashboard) getDashboard(w http.ResponseWriter, r *http.Request) {
 	results := make(map[string]any, len(d.agents))
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Authentication required")
+		return
+	}
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	for name, item := range d.agents {
+		if !user.isAdmin() && !slices.Contains(user.Servers, name) {
+			continue
+		}
 		workers.Add(1)
 		go func(name string, item agentConfig) {
 			defer workers.Done()
@@ -1559,7 +1588,7 @@ func (d *dashboard) containerHistory(w http.ResponseWriter, r *http.Request) {
 
 func (d *dashboard) serviceHistory(w http.ResponseWriter, r *http.Request) {
 	hostName := r.URL.Query().Get("host")
-	if _, ok := d.agents[hostName]; !ok {
+	if !d.userCanAccessServer(r, hostName) {
 		writeError(w, http.StatusNotFound, "Unknown host")
 		return
 	}
@@ -1638,16 +1667,23 @@ func (d *dashboard) getEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostFilter := r.URL.Query().Get("host")
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Authentication required")
+		return
+	}
 	hosts := make([]string, 0, len(d.agents))
 	if hostFilter != "" {
-		if _, exists := d.agents[hostFilter]; !exists {
+		if !d.userCanAccessServer(r, hostFilter) {
 			writeError(w, http.StatusNotFound, "Unknown host")
 			return
 		}
 		hosts = append(hosts, hostFilter)
 	} else {
 		for name := range d.agents {
-			hosts = append(hosts, name)
+			if user.isAdmin() || slices.Contains(user.Servers, name) {
+				hosts = append(hosts, name)
+			}
 		}
 		sort.Strings(hosts)
 	}
@@ -1731,7 +1767,7 @@ func (d *dashboard) getEvents(w http.ResponseWriter, r *http.Request) {
 
 func (d *dashboard) historyData(w http.ResponseWriter, r *http.Request, containers bool) {
 	hostName := r.URL.Query().Get("host")
-	if _, ok := d.agents[hostName]; !ok {
+	if !d.userCanAccessServer(r, hostName) {
 		writeError(w, http.StatusNotFound, "Unknown host")
 		return
 	}

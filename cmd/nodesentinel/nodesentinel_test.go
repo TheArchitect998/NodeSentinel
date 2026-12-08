@@ -1033,12 +1033,14 @@ func TestDailyReachabilityReportSummarizesOutagesAndUsesLocalDate(t *testing.T) 
 	}
 	message := <-messages
 	for _, expected := range []string{
-		"web (HTTP: https://example.test/health) — Wiederhergestellt",
-		"erfolgreich: 3/6; Verfügbarkeit: 50.0%",
-		"Mittlere Antwortzeit: 80 ms",
+		"🌐 Erreichbarkeitsbericht · letzte 24 Stunden",
+		"🟡 web · HTTP · Wiederhergestellt",
+		"   Ziel: https://example.test/health",
+		"Verfügbarkeit: 50.0% · erfolgreich: 3/6 · Messungen: 6/1440",
+		"Ø Antwortzeit: 80 ms",
 		"Ausfallverlauf:",
-		"database (TCP: db.example) — Ausfall läuft",
-		"Keine Messdaten",
+		"🔴 database · TCP · Ausfall läuft",
+		"⚪ fresh · DNS · Keine Messdaten",
 	} {
 		if !strings.Contains(message, expected) {
 			t.Errorf("daily reachability report missing %q:\n%s", expected, message)
@@ -1061,6 +1063,31 @@ func TestDailyReachabilityReportSummarizesOutagesAndUsesLocalDate(t *testing.T) 
 	}
 	if len(messages) != 0 {
 		t.Fatalf("same-day report was sent %d times, want once", len(messages))
+	}
+}
+
+func TestDailyReachabilityReportSanitizesLinesAndRespectsMessageLimit(t *testing.T) {
+	d, _ := testDashboard(t, nil)
+	checks := make([]map[string]any, 50)
+	for i := range checks {
+		checks[i] = map[string]any{
+			"name":   fmt.Sprintf("check-%02d\nforged line", i),
+			"type":   "dns",
+			"target": strings.Repeat("target", 100),
+		}
+	}
+	message, err := d.buildDailyCheckReport(checks, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(message, "\nforged line") {
+		t.Fatal("check name introduced a new report line")
+	}
+	if got := len([]rune(message)); got > 3500 {
+		t.Fatalf("report length = %d runes, want at most 3500", got)
+	}
+	if !strings.Contains(message, "Weitere Prüfungen wegen der Nachrichtenlänge ausgelassen.") {
+		t.Fatal("oversized report does not disclose that checks were omitted")
 	}
 }
 
