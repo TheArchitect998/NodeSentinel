@@ -981,7 +981,10 @@ func (d *dashboard) sendDailyCheckReport(ctx context.Context, activeProviders ma
 func (d *dashboard) buildDailyCheckReport(checks []map[string]any, now time.Time) (string, error) {
 	const reportLimit = 3500
 	since, until := now.Unix()-86400, now.Unix()
-	lines := []string{"🌐 Erreichbarkeitsprüfungen (letzte 24h):"}
+	lines := []string{
+		"🌐 Erreichbarkeitsbericht · letzte 24 Stunden",
+		"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+	}
 	for _, check := range checks {
 		name, kind, target := stringValue(check["name"]), stringValue(check["type"]), stringValue(check["target"])
 		safeTarget := safeCheckReportTarget(kind, target)
@@ -1027,40 +1030,57 @@ func (d *dashboard) buildDailyCheckReport(checks []map[string]any, now time.Time
 				status = "Wiederhergestellt"
 			}
 		}
-		checkLines := []string{fmt.Sprintf("- %s (%s: %s) — %s", name, strings.ToUpper(kind), safeTarget, status)}
+		icon := "⚪"
+		switch status {
+		case "OK":
+			icon = "🟢"
+		case "Wiederhergestellt":
+			icon = "🟡"
+		case "Ausfall läuft":
+			icon = "🔴"
+		case "Fehler (noch nicht bestätigt)":
+			icon = "⚠️"
+		}
+		checkLines := []string{
+			fmt.Sprintf("%s %s · %s · %s", icon, singleLine(name), strings.ToUpper(kind), status),
+			fmt.Sprintf("   Ziel: %s", singleLine(safeTarget)),
+		}
 		if total > 0 {
 			availability := float64(successes) * 100 / float64(total)
 			checkLines = append(checkLines, fmt.Sprintf(
-				"  Erfasste Prüfungen: %d/1440 erwartet; erfolgreich: %d/%d; Verfügbarkeit: %.1f%%",
-				total, successes, total, availability))
+				"   Verfügbarkeit: %.1f%% · erfolgreich: %d/%d · Messungen: %d/1440",
+				availability, successes, total, total))
 			if latencyCount > 0 {
-				checkLines = append(checkLines, fmt.Sprintf("  Mittlere Antwortzeit: %.0f ms", latencyTotal/float64(latencyCount)))
+				checkLines = append(checkLines, fmt.Sprintf("   Ø Antwortzeit: %.0f ms", latencyTotal/float64(latencyCount)))
 			}
 		}
 		for _, outage := range lastCheckOutages(outages, 3) {
 			if outage.ongoing {
 				if outage.startedEarlier {
-					checkLines = append(checkLines, "  Ausfallverlauf: bereits zu Beginn des Zeitraums aktiv")
+					checkLines = append(checkLines, "   Ausfallverlauf: bereits zu Beginn des Zeitraums aktiv")
 				} else {
-					checkLines = append(checkLines, "  Ausfallverlauf: läuft seit "+formatCheckReportTime(outage.start))
+					checkLines = append(checkLines, "   Ausfallverlauf: läuft seit "+formatCheckReportTime(outage.start))
 				}
 			} else if outage.end == 0 {
 				if outage.startedEarlier {
-					checkLines = append(checkLines, "  Ausfallverlauf: vor Beginn des Zeitraums aktiv; aktueller Zustand unbekannt")
+					checkLines = append(checkLines, "   Ausfallverlauf: vor Beginn des Zeitraums aktiv; aktueller Zustand unbekannt")
 				} else {
-					checkLines = append(checkLines, "  Ausfallverlauf: zuletzt seit "+formatCheckReportTime(outage.start)+" aktiv; aktueller Zustand unbekannt")
+					checkLines = append(checkLines, "   Ausfallverlauf: zuletzt seit "+formatCheckReportTime(outage.start)+" aktiv; aktueller Zustand unbekannt")
 				}
 			} else {
-				checkLines = append(checkLines, fmt.Sprintf("  Ausfallverlauf: %s bis %s",
+				checkLines = append(checkLines, fmt.Sprintf("   Ausfallverlauf: %s bis %s",
 					formatCheckReportTime(outage.start), formatCheckReportTime(outage.end)))
 			}
 		}
 		if len(outages) > 3 {
-			checkLines = append(checkLines, fmt.Sprintf("  Weitere Ausfälle im Zeitraum: %d", len(outages)-3))
+			checkLines = append(checkLines, fmt.Sprintf("   Weitere Ausfälle im Zeitraum: %d", len(outages)-3))
 		}
 		nextLength := len([]rune(strings.Join(append(append([]string{}, lines...), checkLines...), "\n")))
 		if nextLength > reportLimit {
-			lines = append(lines, "Weitere Prüfungen wegen der Nachrichtenlänge ausgelassen.")
+			const omitted = "Weitere Prüfungen wegen der Nachrichtenlänge ausgelassen."
+			if len([]rune(strings.Join(append(append([]string{}, lines...), omitted), "\n"))) <= reportLimit {
+				lines = append(lines, omitted)
+			}
 			break
 		}
 		lines = append(lines, checkLines...)
@@ -1155,6 +1175,10 @@ func safeCheckReportTarget(kind, target string) string {
 	parsed.ForceQuery = false
 	parsed.Fragment = ""
 	return parsed.String()
+}
+
+func singleLine(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 func formatCheckReportTime(timestamp int64) string {
