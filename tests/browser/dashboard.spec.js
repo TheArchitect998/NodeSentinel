@@ -58,3 +58,62 @@ test('reachability checks can be paused without removing their configuration', a
   await expect(page.locator('#checks-body [data-toggle-check="0"]')).not.toBeChecked();
   await expect(page.locator('#checks-body')).toContainText('website');
 });
+
+test('history view and print contain charts without a measurement table', async ({ page }) => {
+  await page.addInitScript(() => { window.print = () => { window.__printCalled = true; }; });
+  await page.goto('/#history');
+
+  await expect(page.locator('#history-page')).toBeVisible();
+  await expect(page.locator('#history-charts .chart-svg').first()).toBeVisible();
+  await expect(page.locator('#history-charts table')).toHaveCount(0);
+  await expect(page.locator('#history-charts [data-layout-id="history-table"]')).toHaveCount(0);
+
+  await page.locator('#history-print').click();
+  await expect.poll(() => page.evaluate(() => window.__printCalled)).toBe(true);
+  await expect(page.locator('#history-charts table')).toHaveCount(0);
+});
+
+test('history chart visibility is saved for the current user', async ({ page }) => {
+  const setUser = async (email) => {
+    await page.unroute('**/api/auth/status');
+    await page.route('**/api/auth/status', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        authenticated: true, configured: true,
+        user: { email, role: 'user', is_admin: false, local_admin: false }
+      })
+    }));
+  };
+  await setUser('alice@example.test');
+  await page.goto('/#history');
+  const resources = page.locator('#history-charts [data-layout-id="history-resources"]');
+  await expect(resources).toBeVisible();
+  await page.locator('#history-tiles-settings summary').click();
+  await page.locator('#history-tiles-options [data-history-tile="history-resources"]').uncheck();
+  await expect(resources).toBeHidden();
+
+  await setUser('bob@example.test');
+  await page.reload();
+
+  await expect(page.locator('#history-charts [data-layout-id="history-resources"]')).toBeVisible();
+  await setUser('alice@example.test');
+  await page.reload();
+
+  await expect(page.locator('#history-charts [data-layout-id="history-resources"]')).toBeHidden();
+  await expect(page.locator('#history-charts [data-layout-id="history-temperature"]')).toBeVisible();
+});
+
+test('administrators can provision OIDC users with server assignments', async ({ page }) => {
+  await page.goto('/#users');
+  await expect(page.locator('#users-page')).toBeVisible();
+  await page.locator('#user-create-form [name="email"]').fill('monitor@example.test');
+  await page.locator('#user-create-form [name="name"]').fill('Monitoring user');
+  await page.locator('#user-create-form [data-server-options] input[value="host-1"]').check();
+
+  await page.locator('#user-create-form button[type="submit"]').click();
+
+  await expect(page.locator('#users-message')).toHaveText('Gespeichert.');
+  await expect(page.locator('#users-list form [name="email"]')).toHaveValue('monitor@example.test');
+  await expect(page.locator('#users-list form [name="servers"][value="host-1"]')).toBeChecked();
+});

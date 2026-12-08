@@ -7,6 +7,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const indexPath = path.join(root, 'frontend', 'index.html');
 let cpu = 28;
 let checks = [{ name: 'website', type: 'http', target: 'https://example.test/health', enabled: true, notify: true }];
+let users = [];
 
 function dashboardData() {
   return Object.fromEntries(Array.from({ length: 10 }, (_, index) => {
@@ -56,6 +57,20 @@ const server = createServer(async (request, response) => {
     sendJSON(response, 200, { authenticated: true, configured: true });
     return;
   }
+  if (request.method === 'GET' && url.pathname === '/api/users') {
+    sendJSON(response, 200, { users });
+    return;
+  }
+  if (['POST', 'PUT', 'DELETE'].includes(request.method) && url.pathname === '/api/users') {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const user = JSON.parse(body);
+    if (request.method === 'POST') users.push(user);
+    else if (request.method === 'PUT') users = users.map((item) => item.email === user.email ? user : item);
+    else users = users.filter((item) => item.email !== user.email);
+    sendJSON(response, request.method === 'POST' ? 201 : 200, { ok: true });
+    return;
+  }
   if (request.method === 'GET' && url.pathname === '/api/dashboard') {
     sendJSON(response, 200, dashboardData());
     return;
@@ -101,6 +116,30 @@ const server = createServer(async (request, response) => {
   }
   if (request.method === 'GET' && url.pathname === '/api/events') {
     sendJSON(response, 200, { events: [], errors: {} });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/history') {
+    sendJSON(response, 200, {
+      host: 'host-1',
+      hours: Number(url.searchParams.get('hours') || 24),
+      points: [{
+        time: Math.floor(Date.now() / 1000),
+        cpu: 28,
+        ram: 42,
+        disk: 51,
+        temperature: 48.5,
+        missing: {}
+      }],
+      sensors: []
+    });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/history/containers') {
+    sendJSON(response, 200, { host: 'host-1', hours: 24, containers: {} });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/history/services') {
+    sendJSON(response, 200, { host: 'host-1', hours: 24, services: {} });
     return;
   }
   if (url.pathname.startsWith('/icons/')) {

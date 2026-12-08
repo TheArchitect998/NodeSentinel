@@ -179,6 +179,23 @@
         background: #102b47;
         color: #4aaeff;
       }
+      .logout-button {
+        margin-top: auto;
+        padding: 0 10px;
+        border: 0;
+        background: transparent;
+        color: #8ca6c4;
+        text-align: left;
+        cursor: pointer;
+      }
+      .button-link {
+        display: inline-block;
+        margin-top: 12px;
+        padding: 8px 14px;
+        border-radius: 5px;
+        background: var(--blue);
+        color: #fff;
+      }
 
       .nav-icon {
         width: 15px;
@@ -634,6 +651,10 @@
       .history-filter-separator { flex-basis: 100%; padding-top: 6px; border-top: 1px solid var(--border); color: var(--muted); }
       .history-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
       .history-actions button { min-height: 34px; padding: 6px 12px; }
+      .history-tiles-settings { margin-top: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; }
+      .history-tiles-settings summary { cursor: pointer; color: var(--blue); }
+      .history-tiles-settings fieldset { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 10px 0; padding: 0; border: 0; }
+      .user-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
       .provider-status-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 12px; margin: 10px 0; padding: 0; list-style: none; }
       .provider-status-list li { padding: 7px 9px; border: 1px solid var(--border); border-radius: 5px; }
       .provider-status-list .status-text { display: flex; align-items: center; gap: 6px; }
@@ -682,6 +703,7 @@
           <button type="submit" data-i18n="login">Anmelden</button>
           <p id="login-message" class="form-message" role="status"></p>
         </form>
+        <a id="oidc-login" class="button-link" href="/api/auth/oidc/login" data-i18n="oidcLogin" hidden>Mit OIDC anmelden</a>
       </div>
     </section>
     <header class="topbar" id="dashboard-header" hidden>
@@ -731,18 +753,23 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18" /><circle cx="12" cy="12" r="9" /></svg>
           <span data-i18n="events">Ereignisse</span>
         </a>
-        <a class="nav-link" href="#checks">
+        <a class="nav-link" href="#checks" data-admin-only hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2" /></svg>
           <span data-i18n="checks">Erreichbarkeit</span>
         </a>
-        <a class="nav-link" href="#notifications">
+        <a class="nav-link" href="#notifications" data-admin-only hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
           <span data-i18n="notifications">Benachrichtigungen</span>
         </a>
-        <a class="nav-link" href="#settings">
+        <a class="nav-link" href="#settings" data-admin-only hidden>
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.93 4.93l2.12 2.12m9.9 9.9 2.12 2.12M2 12h3m14 0h3M4.93 19.07l2.12-2.12m9.9-9.9 2.12-2.12" /><circle cx="12" cy="12" r="7" /></svg>
           <span data-i18n="settings">Einstellungen</span>
         </a>
+        <a class="nav-link" href="#users" data-admin-only hidden>
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="4" /><path d="M2 21v-2a7 7 0 0 1 14 0v2M17 11a4 4 0 1 0 0-8M22 21v-2a7 7 0 0 0-4-6.7" /></svg>
+          <span data-i18n="users">Nutzer</span>
+        </a>
+        <button id="logout" class="nav-link logout-button" type="button" data-i18n="logout">Abmelden</button>
         <span class="sidebar-note" data-i18n="pollInterval">Abfrage alle 15 Sekunden</span>
       </nav>
 
@@ -766,7 +793,7 @@
               <label><span data-i18n="theme">Design</span><select id="theme"><option value="dark" data-i18n="dark">Dunkel</option><option value="light" data-i18n="light">Hell</option></select></label>
             </div>
           </section>
-          <section class="panel form-panel">
+          <section class="panel form-panel" data-local-admin-only>
             <h2 data-i18n="changePassword">Passwort ändern</h2>
             <form id="password-form">
               <label><span data-i18n="currentPassword">Aktuelles Passwort</span><input name="current_password" type="password" autocomplete="current-password" required /></label>
@@ -788,7 +815,27 @@
             </div>
             <p id="backup-message" role="status"></p>
           </section>
-          <section class="panel form-panel"><button id="logout" type="button" data-i18n="logout">Abmelden</button></section>
+        </div>
+        <div id="users-page" class="settings-grid" hidden>
+          <section class="panel form-panel">
+            <h2 data-i18n="users">Nutzerverwaltung</h2>
+            <form id="user-create-form">
+              <label><span data-i18n="userEmail">E-Mail</span><input name="email" type="email" maxlength="254" required /></label>
+              <label><span data-i18n="userName">Anzeigename</span><input name="name" maxlength="128" /></label>
+              <label><span data-i18n="userRole">Rolle</span>
+                <select name="role"><option value="user" data-i18n="regularUser">Nutzer</option><option value="admin" data-i18n="administrator">Administrator</option></select>
+              </label>
+              <p data-i18n="userAdminAllServers">Administratoren haben Zugriff auf alle Server.</p>
+              <fieldset data-user-servers>
+                <legend data-i18n="userServerAssignments">Zugewiesene Server</legend>
+                <div data-server-options></div>
+              </fieldset>
+              <label class="check"><input name="enabled" type="checkbox" checked /><span data-i18n="userEnabled">Aktiv</span></label>
+              <button type="submit" data-i18n="userAdd">Nutzer anlegen</button>
+              <p id="users-message" role="status"></p>
+            </form>
+          </section>
+          <div id="users-list" class="user-list"></div>
         </div>
         <div id="checks-page" class="settings-grid" hidden>
           <section class="panel form-panel">
@@ -1064,6 +1111,11 @@
               <button id="history-export" type="button" data-i18n="exportCsv">CSV herunterladen</button>
               <button id="history-print" type="button" data-i18n="printHistory">Drucken / PDF</button>
             </div>
+            <details id="history-tiles-settings" class="history-tiles-settings">
+              <summary data-i18n="historyTiles">Verlaufskacheln auswählen</summary>
+              <fieldset id="history-tiles-options"></fieldset>
+              <button id="history-tiles-reset" type="button" data-i18n="historyTilesReset">Alle einblenden</button>
+            </details>
             <p id="history-message" role="status"></p>
           </section>
           <div id="history-charts" class="dashboard-grid"></div>
@@ -1087,7 +1139,11 @@
       let historyData = null;
       let historyRequest = 0;
       let eventsRequest = 0;
+      let currentUser = null;
+      let oidcEnabled = false;
+      let historyTileSelection = null;
       const dashboardLayoutKey = 'nodesentinel-dashboard-layout:v1';
+      const historyTilesKey = 'nodesentinel-history-tiles:v1';
       let dashboardLayout = {};
       let layoutEditing = false;
       let layoutPointer = null;
@@ -1340,6 +1396,15 @@
 
       Object.assign(translations.de, {
         settings: 'Einstellungen', notifications: 'Benachrichtigungen', history: 'Verlauf',
+        users: 'Nutzerverwaltung', userEmail: 'E-Mail-Adresse', userName: 'Anzeigename',
+        userRole: 'Rolle', regularUser: 'Nutzer', administrator: 'Administrator',
+        userServerAssignments: 'Zugewiesene Server', userEnabled: 'Nutzer aktiviert',
+        userAdd: 'Nutzer anlegen', userSave: 'Änderungen speichern', userDelete: 'Nutzer löschen',
+        userAdminAllServers: 'Administratoren haben Zugriff auf alle Server.',
+        usersEmpty: 'Noch keine OIDC-Nutzer angelegt.', usersNoServers: 'Keine Server konfiguriert.',
+        confirmDeleteUser: 'Nutzer {email} wirklich löschen?',
+        oidcLogin: 'Mit OIDC anmelden', historyTiles: 'Verlaufskacheln auswählen',
+        historyTilesReset: 'Alle einblenden',
         notificationProvider: 'Anbieter', providersIndependent: 'Mehrere Anbieter können gleichzeitig aktiviert werden. Die Auswahl dient zur Bearbeitung.',
         providerEnabled: 'Anbieter aktivieren', discordWebhook: 'Webhook-URL (leer lassen, um die gespeicherte URL beizubehalten)',
         ntfyServer: 'Server-URL', ntfyTopic: 'Topic (leer lassen, um das gespeicherte Topic beizubehalten)',
@@ -1371,7 +1436,7 @@
         events: 'Ereignisse', eventsTitle: 'Ereignisse', allHosts: 'Alle Hosts', eventType: 'Ereignistyp',
         allEvents: 'Alle Ereignisse', eventTime: 'Zeit', details: 'Details', eventsLoading: 'Ereignisse werden geladen …',
         eventsNone: 'Keine Ereignisse im gewählten Zeitraum.', eventErrors: 'Einige Hosts konnten nicht abgefragt werden: {hosts}',
-        historyTable: 'Verlaufstabelle', metric: 'Metrik', value: 'Wert', unit: 'Einheit', completeSamples: 'Vollständig',
+        metric: 'Metrik', value: 'Wert', unit: 'Einheit',
         appearance: 'Darstellung', fontSize: 'Schriftgröße',
         backupTitle: 'Backups', backupHint: 'Tägliche automatische Sicherung; die letzten sieben Backups bleiben erhalten. Archive enthalten auch Zugangsdaten und müssen vertraulich gespeichert werden.',
         selectBackup: 'Backup auswählen', createBackup: 'Jetzt sichern', downloadBackup: 'Herunterladen',
@@ -1416,6 +1481,15 @@
       });
       Object.assign(translations.en, {
         settings: 'Settings', notifications: 'Notifications', history: 'History',
+        users: 'User management', userEmail: 'Email address', userName: 'Display name',
+        userRole: 'Role', regularUser: 'User', administrator: 'Administrator',
+        userServerAssignments: 'Assigned servers', userEnabled: 'User enabled',
+        userAdd: 'Create user', userSave: 'Save changes', userDelete: 'Delete user',
+        userAdminAllServers: 'Administrators can access all servers.',
+        usersEmpty: 'No OIDC users have been created yet.', usersNoServers: 'No servers are configured.',
+        confirmDeleteUser: 'Delete user {email}?',
+        oidcLogin: 'Sign in with OIDC', historyTiles: 'Choose history charts',
+        historyTilesReset: 'Show all',
         notificationProvider: 'Provider', providersIndependent: 'Multiple providers can be enabled simultaneously. Select one to edit its settings.',
         providerEnabled: 'Enable provider', discordWebhook: 'Webhook URL (leave empty to keep the saved URL)',
         ntfyServer: 'Server URL', ntfyTopic: 'Topic (leave empty to keep the saved topic)',
@@ -1446,7 +1520,7 @@
         events: 'Events', eventsTitle: 'Events', allHosts: 'All hosts', eventType: 'Event type',
         allEvents: 'All events', eventTime: 'Time', details: 'Details', eventsLoading: 'Loading events …',
         eventsNone: 'No events in the selected time range.', eventErrors: 'Some hosts could not be queried: {hosts}',
-        historyTable: 'History table', metric: 'Metric', value: 'Value', unit: 'Unit', completeSamples: 'Complete',
+        metric: 'Metric', value: 'Value', unit: 'Unit',
         appearance: 'Appearance', fontSize: 'Font size',
         backupTitle: 'Backups', backupHint: 'Automatic daily backups; the latest seven are retained. Archives also contain credentials and must be stored securely.',
         selectBackup: 'Select a backup', createBackup: 'Create backup', downloadBackup: 'Download',
@@ -1491,6 +1565,15 @@
       });
       Object.assign(translations.fr, {
         settings: 'Paramètres', notifications: 'Notifications', history: 'Historique',
+        users: 'Gestion des utilisateurs', userEmail: 'Adresse e-mail', userName: 'Nom affiché',
+        userRole: 'Rôle', regularUser: 'Utilisateur', administrator: 'Administrateur',
+        userServerAssignments: 'Serveurs attribués', userEnabled: 'Utilisateur activé',
+        userAdd: 'Créer un utilisateur', userSave: 'Enregistrer les modifications', userDelete: 'Supprimer l’utilisateur',
+        userAdminAllServers: 'Les administrateurs ont accès à tous les serveurs.',
+        usersEmpty: 'Aucun utilisateur OIDC créé.', usersNoServers: 'Aucun serveur configuré.',
+        confirmDeleteUser: 'Supprimer l’utilisateur {email} ?',
+        oidcLogin: 'Se connecter avec OIDC', historyTiles: 'Choisir les graphiques historiques',
+        historyTilesReset: 'Tout afficher',
         notificationProvider: 'Fournisseur', providersIndependent: 'Plusieurs fournisseurs peuvent être activés simultanément. Sélectionnez-en un pour le configurer.',
         providerEnabled: 'Activer le fournisseur', discordWebhook: 'URL du webhook (laisser vide pour conserver l’URL enregistrée)',
         ntfyServer: 'URL du serveur', ntfyTopic: 'Sujet (laisser vide pour conserver le sujet enregistré)',
@@ -1522,7 +1605,7 @@
         events: 'Événements', eventsTitle: 'Événements', allHosts: 'Tous les hôtes', eventType: 'Type d’événement',
         allEvents: 'Tous les événements', eventTime: 'Heure', details: 'Détails', eventsLoading: 'Chargement des événements …',
         eventsNone: 'Aucun événement sur la période sélectionnée.', eventErrors: 'Certains hôtes n’ont pas pu être interrogés : {hosts}',
-        historyTable: 'Tableau historique', metric: 'Métrique', value: 'Valeur', unit: 'Unité', completeSamples: 'Complet',
+        metric: 'Métrique', value: 'Valeur', unit: 'Unité',
         appearance: 'Apparence', fontSize: 'Taille du texte',
         backupTitle: 'Sauvegardes', backupHint: 'Sauvegarde automatique quotidienne ; les sept dernières sont conservées. Les archives contiennent aussi des identifiants et doivent être protégées.',
         selectBackup: 'Sélectionner une sauvegarde', createBackup: 'Créer une sauvegarde', downloadBackup: 'Télécharger',
@@ -2372,6 +2455,7 @@
       let authenticated = false;
       function showLogin(message = '') {
         authenticated = false;
+        currentUser = null;
         Object.keys(providerStatuses).forEach((provider) => delete providerStatuses[provider]);
         latestDashboard = null;
         latestSample = null;
@@ -2402,28 +2486,99 @@
         document.querySelector('#login-screen').hidden = false;
         document.querySelector('#login-message').textContent = message;
         document.querySelector('#login-form').reset();
+        document.querySelector('#oidc-login').hidden = !oidcEnabled;
       }
 
       function applyView() {
-        const view = location.hash.slice(1);
-        const current = ['hosts', 'containers', 'security', 'history', 'events', 'checks', 'notifications', 'settings'].includes(view) ? view : 'overview';
+        let view = location.hash.slice(1);
+        const restrictedViews = ['checks', 'notifications', 'settings', 'users'];
+        if (currentUser && !currentUser.is_admin && restrictedViews.includes(view)) {
+          view = 'overview';
+          history.replaceState(null, '', '#overview');
+        }
+        const current = ['hosts', 'containers', 'security', 'history', 'events', 'checks', 'notifications', 'settings', 'users'].includes(view) ? view : 'overview';
         const app = document.querySelector('#app');
         app.dataset.current = current;
-        app.hidden = ['settings', 'notifications', 'history', 'events', 'checks'].includes(current);
+        app.hidden = ['settings', 'notifications', 'history', 'events', 'checks', 'users'].includes(current);
         document.querySelector('#layout-toolbar').hidden = !authenticated || !['overview', 'history'].includes(current);
         updateLayoutEditState();
         document.querySelector('#layout-reset').hidden = !layoutEditing || !['overview', 'history'].includes(current);
         document.querySelector('#checks-page').hidden = current !== 'checks';
         document.querySelector('#settings-page').hidden = current !== 'settings';
+        document.querySelector('#users-page').hidden = current !== 'users';
         document.querySelector('#notifications-page').hidden = current !== 'notifications';
         document.querySelector('#history-page').hidden = current !== 'history';
         document.querySelector('#events-page').hidden = current !== 'events';
+        document.querySelectorAll('[data-admin-only]').forEach((element) => { element.hidden = !currentUser?.is_admin; });
+        document.querySelectorAll('[data-local-admin-only]').forEach((element) => { element.hidden = !currentUser?.local_admin; });
         document.querySelectorAll('.nav-link').forEach((link) => {
           const active = link.hash === `#${current}`;
           link.classList.toggle('active', active);
           if (active) link.setAttribute('aria-current', 'page');
           else link.removeAttribute('aria-current');
         });
+      }
+
+      function historyTileStorageKey() {
+        return `${historyTilesKey}:${currentUser?.email || 'local-admin'}`;
+      }
+
+      function loadHistoryTileSelection() {
+        historyTileSelection = null;
+        try {
+          const stored = localStorage.getItem(historyTileStorageKey());
+          if (stored === null) return;
+          const parsed = JSON.parse(stored);
+          if (!Array.isArray(parsed) || parsed.some((id) => typeof id !== 'string')) {
+            throw new Error('Invalid saved history tile selection');
+          }
+          historyTileSelection = new Set(parsed);
+        } catch (error) {
+          console.error('Could not load history tile selection:', error);
+        }
+      }
+
+      function updateHistoryTileVisibility() {
+        const charts = [...document.querySelectorAll('#history-charts [data-layout-id]')]
+          .filter((element) => !element.classList.contains('history-section-heading'));
+        charts.forEach((chart) => {
+          chart.hidden = historyTileSelection !== null && historyTileSelection.has(chart.dataset.layoutId);
+        });
+        document.querySelectorAll('#history-charts .history-section-heading').forEach((heading) => {
+          const prefixes = {
+            'history-system-heading': ['history-resources', 'history-temperature'],
+            'history-container-heading': ['history-container-'],
+            'history-services-heading': ['history-service-']
+          }[heading.dataset.layoutId] || [];
+          heading.hidden = !charts.some((chart) =>
+            prefixes.some((prefix) => chart.dataset.layoutId.startsWith(prefix)) && !chart.hidden);
+        });
+        const options = document.querySelector('#history-tiles-options');
+        options.replaceChildren(...charts.map((chart) => {
+          const label = document.createElement('label');
+          label.className = 'check';
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.dataset.historyTile = chart.dataset.layoutId;
+          checkbox.checked = historyTileSelection === null || !historyTileSelection.has(chart.dataset.layoutId);
+          const text = document.createElement('span');
+          text.textContent = chart.querySelector('.panel-title')?.textContent.trim() || chart.dataset.layoutId;
+          label.append(checkbox, text);
+          return label;
+        }));
+      }
+
+      function saveHistoryTileSelection() {
+        const hidden = [...document.querySelectorAll('#history-tiles-options [data-history-tile]:not(:checked)')]
+          .map((checkbox) => checkbox.dataset.historyTile);
+        historyTileSelection = new Set(hidden);
+        try {
+          localStorage.setItem(historyTileStorageKey(), JSON.stringify(hidden));
+        } catch (error) {
+          console.error('Could not save history tile selection:', error);
+          document.querySelector('#history-message').textContent = t('requestFailed', { error: error.message });
+        }
+        updateHistoryTileVisibility();
       }
 
       async function api(path, method = 'GET', body) {
@@ -2575,10 +2730,9 @@
           html += renderContainerHistory(data);
         }
         if (serviceVisible) html += renderServiceHistory(data);
-        html += renderHistoryTable(data, selectedMetrics, systemVisible, containerVisible, serviceVisible,
-          temperatureName, temperatureValues, temperatureMissing);
         patchHTML(document.querySelector('#history-charts'), html);
         applyDashboardLayout(document.querySelector('#history-charts'));
+        updateHistoryTileVisibility();
       }
 
       function renderContainerHistory(data) {
@@ -2665,76 +2819,6 @@
         return `<section class="panel history-section-heading" data-layout-id="history-services-heading"><div class="panel-heading"><h2 class="panel-title">${t('serviceHistory')}</h2></div></section>` +
           renderChart(t('serviceCpu'), cpu, { ...options, max: cpuMax, ticks: Array.from({ length: 5 }, (_, index) => Math.round(cpuMax * index / 4)), layoutId: 'history-service-cpu' }) +
           renderChart(t('serviceRam'), ram, { ...options, max: ramMax, ticks: Array.from({ length: 5 }, (_, index) => Number((ramMax * index / 4).toFixed(1))), suffix: ' GiB', layoutId: 'history-service-ram' });
-      }
-
-      function renderHistoryTable(data, selectedMetrics, systemVisible, containerVisible, serviceVisible,
-        temperatureName, temperatureValues, temperatureMissing) {
-        const rows = [];
-        const metricUnits = { cpu: '%', ram: '%', disk: '%' };
-        if (systemVisible) {
-          data.points.forEach((point, index) => {
-            const timestamp = new Date(point.time * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
-            for (const metric of ['cpu', 'ram', 'disk']) {
-              const value = finite(point[metric]);
-              if (!selectedMetrics.has(metric)) continue;
-              rows.push([timestamp, data.host, t(metric), metricUnits[metric], value,
-                value === null || point.missing?.[metric]]);
-            }
-            if (selectedMetrics.has('temperature')) {
-              const value = finite(temperatureValues[index]);
-              rows.push([timestamp, data.host, temperatureName, '°C', value,
-                value === null || temperatureMissing[index]]);
-            }
-          });
-        }
-        if (containerVisible) {
-          const selectedContainer = document.querySelector('#history-container-filter').value;
-          const selectedContainerMetrics = new Set([...document.querySelectorAll('[data-container-metric]:checked')].map((input) => input.dataset.containerMetric));
-          const containers = data.containerHistory?.containers || {};
-          for (const [name, points] of Object.entries(containers)) {
-            if (selectedContainer && name !== selectedContainer) continue;
-            for (const point of points) {
-              const timestamp = new Date(point.time * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
-              for (const metric of ['cpu', 'ram', 'rx', 'tx']) {
-                if (!selectedContainerMetrics.has(metric)) continue;
-                const value = finite(point[metric]);
-                rows.push([timestamp, `${data.host}/${name}`, t(metric === 'rx' ? 'received' : metric === 'tx' ? 'sent' : metric),
-                  metric === 'rx' || metric === 'tx' ? 'bytes/s' : '%', value,
-                  value === null || point.missing?.[metric]]);
-              }
-            }
-          }
-        }
-        if (serviceVisible) {
-          const selectedService = document.querySelector('#history-service-filter').value;
-          for (const [name, points] of Object.entries(data.servicesHistory?.services || {})) {
-            if (selectedService && selectedService !== name) continue;
-            for (const point of points) {
-              const timestamp = new Date(point.time * 1000).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'medium' });
-              for (const [field, label, unit, missingKey, scale] of [
-                ['cpu', t('serviceCpu'), '%', 'cpu', 1],
-                ['ram_bytes', t('serviceRam'), 'GiB', 'ram', 1024 ** 3],
-                ['process_count', t('processCount'), '', null, 1]
-              ]) {
-                const rawValue = finite(point[field]);
-                if (rawValue !== null) rows.push([timestamp, `${data.host}/${name}`, label, unit, rawValue / scale,
-                  missingKey ? Boolean(point.missing?.[missingKey]) : false]);
-              }
-            }
-          }
-        }
-        if (!rows.length) return '';
-        return `<section class="panel" data-layout-id="history-table">
-          <div class="panel-heading"><h2 class="panel-title">${t('historyTable')}</h2></div>
-          <div class="table-wrap"><table>
-            <thead><tr><th>${t('eventTime')}</th><th>${t('historyHost')}</th><th>${t('metric')}</th><th>${t('value')}</th><th>${t('status')}</th></tr></thead>
-            <tbody>${rows.map(([time, host, metric, unit, value, missing]) => `<tr>
-              <td>${escapeHtml(time)}</td><td>${escapeHtml(host)}</td><td>${escapeHtml(metric)}</td>
-              <td>${value === null ? '—' : `${new Intl.NumberFormat(locale(), { maximumFractionDigits: 2 }).format(value)} ${unit}`}</td>
-              <td>${missing ? t('historyIncomplete') : t('completeSamples')}</td>
-            </tr>`).join('')}</tbody>
-          </table></div>
-        </section>`;
       }
 
       function updateSelectOptions(select, options) {
@@ -2850,13 +2934,7 @@
       }
 
       function historyHasActiveSelection() {
-        const systemSelected = document.querySelector('#history-system-visible').checked &&
-          document.querySelector('[data-history-metric]:checked');
-        const containerSelected = document.querySelector('#history-container-visible').checked &&
-          document.querySelector('[data-container-metric]:checked');
-        const serviceSelected = document.querySelector('#history-service-visible').checked &&
-          Object.keys(historyData?.servicesHistory?.services || {}).length > 0;
-        return Boolean(systemSelected || containerSelected || serviceSelected);
+        return document.querySelectorAll('#history-charts [data-layout-id]:not(.history-section-heading):not([hidden])').length > 0;
       }
 
       async function loadHistory() {
@@ -3156,16 +3234,212 @@
         }
       }
 
-      async function enterDashboard() {
+      function populateUserServerOptions(container, selected = []) {
+        container.replaceChildren();
+        const servers = Object.keys(latestDashboard || {}).sort();
+        if (!servers.length) {
+          const empty = document.createElement('p');
+          empty.textContent = t('usersNoServers');
+          container.append(empty);
+          return;
+        }
+        servers.forEach((server) => {
+          const label = document.createElement('label');
+          label.className = 'check';
+          const checkbox = document.createElement('input');
+          checkbox.type = 'checkbox';
+          checkbox.name = 'servers';
+          checkbox.value = server;
+          checkbox.checked = selected.includes(server);
+          const text = document.createElement('span');
+          text.textContent = server;
+          label.append(checkbox, text);
+          container.append(label);
+        });
+      }
+
+      function updateUserRoleFields(form) {
+        const assignments = form.querySelector('[data-user-servers]');
+        if (assignments) assignments.hidden = form.elements.role.value === 'admin';
+      }
+
+      function userFormValues(form) {
+        return {
+          email: form.elements.email.value.trim(),
+          name: form.elements.name.value.trim(),
+          role: form.elements.role.value,
+          enabled: form.elements.enabled.checked,
+          servers: [...form.querySelectorAll('[data-user-servers] [name="servers"]:checked')]
+            .map((checkbox) => checkbox.value)
+        };
+      }
+
+      function userField(labelText, input) {
+        const label = document.createElement('label');
+        const text = document.createElement('span');
+        text.textContent = labelText;
+        label.append(text, input);
+        return label;
+      }
+
+      function renderUsers(users) {
+        const list = document.querySelector('#users-list');
+        const createForm = document.querySelector('#user-create-form');
+        populateUserServerOptions(createForm.querySelector('[data-server-options]'));
+        updateUserRoleFields(createForm);
+        list.replaceChildren();
+        if (!users.length) {
+          const empty = document.createElement('p');
+          empty.className = 'panel form-panel';
+          empty.textContent = t('usersEmpty');
+          list.append(empty);
+          return;
+        }
+        users.forEach((user) => {
+          const panel = document.createElement('section');
+          panel.className = 'panel form-panel';
+          const form = document.createElement('form');
+          form.dataset.userEmail = user.email;
+
+          const email = document.createElement('input');
+          email.type = 'email';
+          email.name = 'email';
+          email.value = user.email;
+          email.readOnly = true;
+          form.append(userField(t('userEmail'), email));
+
+          const name = document.createElement('input');
+          name.name = 'name';
+          name.maxLength = 128;
+          name.value = user.name || '';
+          form.append(userField(t('userName'), name));
+
+          const role = document.createElement('select');
+          role.name = 'role';
+          [[ 'user', t('regularUser') ], [ 'admin', t('administrator') ]].forEach(([value, label]) => {
+            const option = new Option(label, value);
+            role.add(option);
+          });
+          role.value = user.role;
+          form.append(userField(t('userRole'), role));
+
+          const assignments = document.createElement('fieldset');
+          assignments.dataset.userServers = '';
+          const legend = document.createElement('legend');
+          legend.textContent = t('userServerAssignments');
+          const options = document.createElement('div');
+          options.dataset.serverOptions = '';
+          assignments.append(legend, options);
+          form.append(assignments);
+          populateUserServerOptions(options, user.servers || []);
+
+          const enabled = document.createElement('input');
+          enabled.type = 'checkbox';
+          enabled.name = 'enabled';
+          enabled.checked = user.enabled;
+          const enabledLabel = document.createElement('label');
+          enabledLabel.className = 'check';
+          const enabledText = document.createElement('span');
+          enabledText.textContent = t('userEnabled');
+          enabledLabel.append(enabled, enabledText);
+          form.append(enabledLabel);
+
+          const actions = document.createElement('div');
+          actions.className = 'history-actions';
+          const save = document.createElement('button');
+          save.type = 'submit';
+          save.textContent = t('userSave');
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.dataset.deleteUser = user.email;
+          remove.textContent = t('userDelete');
+          actions.append(save, remove);
+          form.append(actions);
+
+          const status = document.createElement('p');
+          status.setAttribute('role', 'status');
+          form.append(status);
+          role.addEventListener('change', () => updateUserRoleFields(form));
+          updateUserRoleFields(form);
+          panel.append(form);
+          list.append(panel);
+        });
+      }
+
+      async function loadUsers() {
+        const message = document.querySelector('#users-message');
+        try {
+          const data = await api('/api/users');
+          renderUsers(data.users);
+          message.textContent = '';
+          return true;
+        } catch (error) {
+          message.textContent = t('requestFailed', { error: error.message });
+          return false;
+        }
+      }
+
+      document.querySelector('#user-create-form').addEventListener('change', (event) => {
+        if (event.target.name === 'role') updateUserRoleFields(event.currentTarget);
+      });
+      document.querySelector('#user-create-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const message = document.querySelector('#users-message');
+        try {
+          await api('/api/users', 'POST', userFormValues(form));
+          form.reset();
+          populateUserServerOptions(form.querySelector('[data-server-options]'));
+          updateUserRoleFields(form);
+          if (await loadUsers()) message.textContent = t('saved');
+        } catch (error) {
+          message.textContent = t('requestFailed', { error: error.message });
+        }
+      });
+      document.querySelector('#users-list').addEventListener('submit', async (event) => {
+        const form = event.target.closest('form[data-user-email]');
+        if (!form) return;
+        event.preventDefault();
+        const status = form.querySelector('[role="status"]');
+        try {
+          await api('/api/users', 'PUT', userFormValues(form));
+          if (await loadUsers()) document.querySelector('#users-message').textContent = t('saved');
+        } catch (error) {
+          status.textContent = t('requestFailed', { error: error.message });
+        }
+      });
+      document.querySelector('#users-list').addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-delete-user]');
+        if (!button || !window.confirm(t('confirmDeleteUser', { email: button.dataset.deleteUser }))) return;
+        try {
+          await api('/api/users', 'DELETE', { email: button.dataset.deleteUser });
+          if (await loadUsers()) document.querySelector('#users-message').textContent = t('saved');
+        } catch (error) {
+          document.querySelector('#users-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+
+      async function enterDashboard(user = null) {
+        if (!user) {
+          const status = await api('/api/auth/status');
+          user = status.user || { role: 'admin', is_admin: true, local_admin: true };
+          oidcEnabled = status.oidc_enabled === true;
+        }
+        currentUser = user;
         authenticated = true;
+        loadHistoryTileSelection();
         document.querySelector('#login-screen').hidden = true;
         document.querySelector('#dashboard-header').hidden = false;
         document.querySelector('#dashboard-layout').hidden = false;
         applyView();
-        await Promise.all([loadDashboard(), loadTelegram(), loadMonitoring(), loadChecks(),
-                           loadBackups(), ...editableProviders.map(loadProvider)]);
+        const requests = [loadDashboard()];
+        if (currentUser.is_admin) {
+          requests.push(loadTelegram(), loadMonitoring(), loadChecks(), loadBackups(), ...editableProviders.map(loadProvider));
+        }
+        await Promise.all(requests);
         if (authenticated && location.hash === '#history') await loadHistory();
         if (authenticated && location.hash === '#events') await loadEvents();
+        if (authenticated && location.hash === '#users' && currentUser.is_admin) await loadUsers();
       }
 
       document.querySelector('#login-form').addEventListener('submit', async (event) => {
@@ -3394,6 +3668,7 @@
         if (authenticated && location.hash === '#settings') loadBackups();
         if (authenticated && location.hash === '#notifications') loadMonitoring();
         if (authenticated && location.hash === '#notifications') refreshProviderStatus();
+        if (authenticated && location.hash === '#users' && currentUser?.is_admin) loadUsers();
         document.querySelectorAll('#security details').forEach((detail) => {
           detail.open = location.hash === '#security';
           saveSecurityDetail(detail);
@@ -3433,6 +3708,17 @@
           return;
         }
         window.print();
+      });
+      document.querySelector('#history-tiles-options').addEventListener('change', saveHistoryTileSelection);
+      document.querySelector('#history-tiles-reset').addEventListener('click', () => {
+        historyTileSelection = null;
+        try {
+          localStorage.removeItem(historyTileStorageKey());
+        } catch (error) {
+          console.error('Could not reset history tile selection:', error);
+          document.querySelector('#history-message').textContent = t('requestFailed', { error: error.message });
+        }
+        updateHistoryTileVisibility();
       });
       function saveSecurityDetail(detail) {
         const key = JSON.stringify([detail.closest('[data-host]').dataset.host, detail.dataset.detail]);
@@ -3514,7 +3800,8 @@
 
       applyTranslations();
       api('/api/auth/status').then((status) => {
-        if (status.authenticated) enterDashboard();
+        oidcEnabled = status.oidc_enabled === true;
+        if (status.authenticated) enterDashboard(status.user);
         else showLogin(status.configured ? '' : t('setupRequired'));
       }).catch((error) => showLogin(t('requestFailed', { error: error.message })));
       setInterval(() => { if (authenticated) loadDashboard(); }, 15000);

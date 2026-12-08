@@ -94,6 +94,19 @@ start so open SQLite databases are never replaced while in use. Backups include
 settings and notification credentials; archives are not encrypted, so protect
 the state directory and any downloaded copies accordingly.
 
+## OIDC Users
+
+OIDC login is optional. Configure `NODESENTINEL_OIDC_ISSUER_URL`,
+`NODESENTINEL_OIDC_CLIENT_ID`, `NODESENTINEL_OIDC_CLIENT_SECRET`, and
+`NODESENTINEL_OIDC_REDIRECT_URL` in the dashboard environment. The redirect
+URL must end in `/api/auth/oidc/callback`; use HTTPS except for localhost
+development. The Docker Compose service passes these variables through.
+
+An administrator must first create each OIDC user in **User management** using
+the user's verified email address, then assign the servers they may monitor.
+Users cannot add servers or change global settings. The existing local
+dashboard password remains available as an emergency administrator login.
+
 ## Development Checks
 
 Run the Go tests with `go test ./...`. Browser regression tests use Playwright:
