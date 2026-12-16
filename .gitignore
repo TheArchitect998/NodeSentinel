@@ -26,3 +26,5 @@ __pycache__/
 /Release-v2.4.6.txt
 /Release-v2.4.7.txt
 /fail2ban.txt
+/Docker-Hub-Agent.txt
+/Docker-Hub-Dashboard.txt
