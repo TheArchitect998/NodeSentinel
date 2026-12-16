@@ -53,8 +53,31 @@ const server = createServer(async (request, response) => {
     response.end(await readFile(indexPath));
     return;
   }
+  const iconFiles = new Map([
+    ['/icons/site.webmanifest', 'application/manifest+json'],
+    ['/icons/icon-192.png', 'image/png'],
+    ['/icons/icon-512.png', 'image/png'],
+    ['/icons/icon-maskable-512.png', 'image/png']
+  ]);
+  if (request.method === 'GET' && iconFiles.has(url.pathname)) {
+    response.writeHead(200, { 'content-type': iconFiles.get(url.pathname) });
+    response.end(await readFile(path.join(root, 'frontend', url.pathname)));
+    return;
+  }
   if (request.method === 'GET' && url.pathname === '/api/auth/status') {
     sendJSON(response, 200, { authenticated: true, configured: true });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/admin/oidc') {
+    sendJSON(response, 200, { email: '', linked: false });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/release') {
+    sendJSON(response, 200, { version: 'development', show_notes: false });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/local-users') {
+    sendJSON(response, 200, { users: [] });
     return;
   }
   if (request.method === 'GET' && url.pathname === '/api/users') {

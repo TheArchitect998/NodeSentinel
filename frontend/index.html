@@ -699,11 +699,25 @@
       <div class="panel form-panel">
         <h1><img class="brand-mark" src="/icons/nodesentinel-mark.svg" alt="" width="32" height="32" />NodeSentinel</h1>
         <form id="login-form">
+          <label><span data-i18n="username">Benutzername</span><input name="username" autocomplete="username" required /></label>
           <label><span data-i18n="password">Passwort</span><input name="password" type="password" autocomplete="current-password" required /></label>
           <button type="submit" data-i18n="login">Anmelden</button>
           <p id="login-message" class="form-message" role="status"></p>
         </form>
         <a id="oidc-login" class="button-link" href="/api/auth/oidc/login" data-i18n="oidcLogin" hidden>Mit OIDC anmelden</a>
+      </div>
+    </section>
+    <section id="first-password-screen" class="login-screen" hidden>
+      <div class="panel form-panel">
+        <h1 data-i18n="firstPasswordTitle">Passwort bei Erstanmeldung ändern</h1>
+        <p data-i18n="firstPasswordHint">Bitte wählen Sie ein eigenes Passwort, bevor Sie fortfahren.</p>
+        <form id="first-password-form">
+          <label><span data-i18n="currentPassword">Aktuelles Passwort</span><input name="current_password" type="password" autocomplete="current-password" required /></label>
+          <label><span data-i18n="newPassword">Neues Passwort</span><input name="new_password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required /></label>
+          <button type="submit" data-i18n="changePassword">Passwort ändern</button>
+          <button id="first-password-logout" type="button" data-i18n="logout">Abmelden</button>
+          <p id="first-password-message" role="status"></p>
+        </form>
       </div>
     </section>
     <header class="topbar" id="dashboard-header" hidden>
@@ -802,6 +816,18 @@
               <p id="password-message" role="status"></p>
             </form>
           </section>
+          <section class="panel form-panel" data-local-admin-only>
+            <h2 data-i18n="adminOIDCTitle">OIDC für den Hauptadministrator</h2>
+            <p data-i18n="adminOIDCHint">Die verifizierte E-Mail-Adresse des OIDC-Anbieters verwenden. Der lokale Administratorzugang bleibt erhalten.</p>
+            <form id="admin-oidc-form">
+              <fieldset id="admin-oidc-fields" disabled>
+              <label><span data-i18n="userEmail">E-Mail-Adresse</span><input name="email" type="email" maxlength="254" /></label>
+              <label><span data-i18n="adminPasswordConfirm">Lokales Administratorpasswort zur Bestätigung</span><input name="password" type="password" autocomplete="current-password" required /></label>
+              <button type="submit" data-i18n="save">Speichern</button>
+              </fieldset>
+              <p id="admin-oidc-message" role="status"></p>
+            </form>
+          </section>
           <section class="panel form-panel">
             <h2 data-i18n="backupTitle">Backups</h2>
             <p data-i18n="backupHint">Tägliche automatische Sicherung; die letzten sieben Backups bleiben erhalten. Archive enthalten auch Zugangsdaten und müssen vertraulich gespeichert werden.</p>
@@ -818,7 +844,21 @@
         </div>
         <div id="users-page" class="settings-grid" hidden>
           <section class="panel form-panel">
-            <h2 data-i18n="users">Nutzerverwaltung</h2>
+            <h2 data-i18n="localUserTitle">Lokale Nutzer</h2>
+            <form id="local-user-create-form">
+              <label><span data-i18n="username">Benutzername</span><input name="username" minlength="3" maxlength="64" required /></label>
+              <label><span data-i18n="userName">Anzeigename</span><input name="name" maxlength="128" /></label>
+              <label><span data-i18n="userRole">Rolle</span><select name="role"><option value="user" data-i18n="regularUser">Nutzer</option><option value="admin" data-i18n="administrator">Administrator</option></select></label>
+              <label><span data-i18n="initialPassword">Erstpasswort</span><input name="password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required /></label>
+              <fieldset data-user-servers><legend data-i18n="userServerAssignments">Zugewiesene Server</legend><div data-server-options></div></fieldset>
+              <label class="check"><input name="enabled" type="checkbox" checked /><span data-i18n="userEnabled">Aktiv</span></label>
+              <button type="submit" data-i18n="userAdd">Nutzer anlegen</button>
+              <p id="local-users-message" role="status"></p>
+            </form>
+            <div id="local-users-list" class="user-list"></div>
+          </section>
+          <section class="panel form-panel">
+            <h2 data-i18n="oidcUsersTitle">OIDC-Nutzer</h2>
             <form id="user-create-form">
               <label><span data-i18n="userEmail">E-Mail</span><input name="email" type="email" maxlength="254" required /></label>
               <label><span data-i18n="userName">Anzeigename</span><input name="name" maxlength="128" /></label>
@@ -1120,9 +1160,16 @@
           </section>
           <div id="history-charts" class="dashboard-grid"></div>
         </div>
-        <footer class="page-footer"><span data-i18n="author">Autor</span>: <a href="https://github.com/TheArchitect998" target="_blank" rel="noopener noreferrer">TheArchitect998</a></footer>
+        <footer class="page-footer"><span data-i18n="author">Autor</span>: <a href="https://github.com/TheArchitect998" target="_blank" rel="noopener noreferrer">TheArchitect998</a><br /><span id="release-version"></span><span id="release-status" role="status"></span></footer>
       </main>
     </div>
+    <dialog id="release-dialog">
+      <h2 data-i18n="whatsNew">Was ist neu?</h2>
+      <p id="release-dialog-version"></p>
+      <ul id="release-notes"></ul>
+      <button id="release-dismiss" type="button" data-i18n="close">Schließen</button>
+      <p id="release-message" role="status"></p>
+    </dialog>
 
     <script>
       const chartHistory = { cpu: [], ram: [], disk: [], temperature: [] };
@@ -1403,6 +1450,13 @@
         userAdminAllServers: 'Administratoren haben Zugriff auf alle Server.',
         usersEmpty: 'Noch keine OIDC-Nutzer angelegt.', usersNoServers: 'Keine Server konfiguriert.',
         confirmDeleteUser: 'Nutzer {email} wirklich löschen?',
+        whatsNew: 'Was ist neu?', close: 'Schließen',
+        username: 'Benutzername', initialPassword: 'Erstpasswort (mindestens 12 Zeichen)',
+        resetUserPassword: 'Neues Erstpasswort (leer lassen, um es nicht zu ändern)',
+        localUserTitle: 'Lokale Nutzer', oidcUsersTitle: 'OIDC-Nutzer', noLocalUsers: 'Noch keine lokalen Nutzer angelegt.',
+        firstPasswordTitle: 'Passwort bei Erstanmeldung ändern', firstPasswordHint: 'Bitte wählen Sie ein eigenes Passwort, bevor Sie fortfahren.',
+        adminOIDCTitle: 'OIDC für den Hauptadministrator', adminOIDCHint: 'Die verifizierte E-Mail-Adresse des OIDC-Anbieters verwenden. Der lokale Administratorzugang bleibt erhalten.',
+        adminPasswordConfirm: 'Lokales Administratorpasswort zur Bestätigung',
         oidcLogin: 'Mit OIDC anmelden', historyTiles: 'Verlaufskacheln auswählen',
         historyTilesReset: 'Alle einblenden',
         notificationProvider: 'Anbieter', providersIndependent: 'Mehrere Anbieter können gleichzeitig aktiviert werden. Die Auswahl dient zur Bearbeitung.',
@@ -1488,6 +1542,13 @@
         userAdminAllServers: 'Administrators can access all servers.',
         usersEmpty: 'No OIDC users have been created yet.', usersNoServers: 'No servers are configured.',
         confirmDeleteUser: 'Delete user {email}?',
+        whatsNew: 'What’s new?', close: 'Close',
+        username: 'Username', initialPassword: 'Initial password (at least 12 characters)',
+        resetUserPassword: 'New initial password (leave empty to keep the current password)',
+        localUserTitle: 'Local users', oidcUsersTitle: 'OIDC users', noLocalUsers: 'No local users have been created yet.',
+        firstPasswordTitle: 'Change your password on first login', firstPasswordHint: 'Choose your own password before continuing.',
+        adminOIDCTitle: 'OIDC for the main administrator', adminOIDCHint: 'Use the verified email address from the OIDC provider. Local administrator access remains available.',
+        adminPasswordConfirm: 'Local administrator password for confirmation',
         oidcLogin: 'Sign in with OIDC', historyTiles: 'Choose history charts',
         historyTilesReset: 'Show all',
         notificationProvider: 'Provider', providersIndependent: 'Multiple providers can be enabled simultaneously. Select one to edit its settings.',
@@ -1572,6 +1633,13 @@
         userAdminAllServers: 'Les administrateurs ont accès à tous les serveurs.',
         usersEmpty: 'Aucun utilisateur OIDC créé.', usersNoServers: 'Aucun serveur configuré.',
         confirmDeleteUser: 'Supprimer l’utilisateur {email} ?',
+        whatsNew: 'Nouveautés', close: 'Fermer',
+        username: 'Nom d’utilisateur', initialPassword: 'Mot de passe initial (12 caractères minimum)',
+        resetUserPassword: 'Nouveau mot de passe initial (laisser vide pour le conserver)',
+        localUserTitle: 'Utilisateurs locaux', oidcUsersTitle: 'Utilisateurs OIDC', noLocalUsers: 'Aucun utilisateur local créé.',
+        firstPasswordTitle: 'Modifier le mot de passe à la première connexion', firstPasswordHint: 'Choisissez votre propre mot de passe avant de continuer.',
+        adminOIDCTitle: 'OIDC pour l’administrateur principal', adminOIDCHint: 'Utilisez l’adresse e-mail vérifiée du fournisseur OIDC. L’accès administrateur local reste disponible.',
+        adminPasswordConfirm: 'Mot de passe administrateur local pour confirmation',
         oidcLogin: 'Se connecter avec OIDC', historyTiles: 'Choisir les graphiques historiques',
         historyTilesReset: 'Tout afficher',
         notificationProvider: 'Fournisseur', providersIndependent: 'Plusieurs fournisseurs peuvent être activés simultanément. Sélectionnez-en un pour le configurer.',
@@ -2476,6 +2544,8 @@
         document.querySelector('#monitoring-form').reset();
         document.querySelector('#thresholds').replaceChildren();
         document.querySelector('#password-form').reset();
+        document.querySelector('#admin-oidc-form').reset();
+        document.querySelector('#admin-oidc-fields').disabled = true;
         historyRequest += 1;
         historyData = null;
         document.querySelector('#history-host').replaceChildren();
@@ -2483,6 +2553,10 @@
         document.querySelector('#history-message').textContent = '';
         document.querySelector('#dashboard-header').hidden = true;
         document.querySelector('#dashboard-layout').hidden = true;
+        document.querySelector('#first-password-screen').hidden = true;
+        document.querySelector('#first-password-form').reset();
+        const releaseDialog = document.querySelector('#release-dialog');
+        if (releaseDialog.open) releaseDialog.close();
         document.querySelector('#login-screen').hidden = false;
         document.querySelector('#login-message').textContent = message;
         document.querySelector('#login-form').reset();
@@ -2520,7 +2594,7 @@
       }
 
       function historyTileStorageKey() {
-        return `${historyTilesKey}:${currentUser?.email || 'local-admin'}`;
+        return `${historyTilesKey}:${currentUser?.local_admin ? 'local-admin' : (currentUser?.email || currentUser?.username || 'local-admin')}`;
       }
 
       function loadHistoryTileSelection() {
@@ -3282,6 +3356,111 @@
         return label;
       }
 
+      function localUserValues(form) {
+        return {
+          username: form.elements.username.value.trim(), name: form.elements.name.value.trim(),
+          role: form.elements.role.value, enabled: form.elements.enabled.checked,
+          password: form.elements.password.value,
+          servers: [...form.querySelectorAll('[data-user-servers] [name="servers"]:checked')].map((item) => item.value)
+        };
+      }
+
+      async function loadLocalUsers() {
+        const message = document.querySelector('#local-users-message');
+        try {
+          const data = await api('/api/local-users');
+          const createForm = document.querySelector('#local-user-create-form');
+          populateUserServerOptions(createForm.querySelector('[data-server-options]'));
+          updateUserRoleFields(createForm);
+          const list = document.querySelector('#local-users-list');
+          list.replaceChildren();
+          if (!data.users.length) {
+            const empty = document.createElement('p');
+            empty.textContent = t('noLocalUsers');
+            list.append(empty);
+          }
+          data.users.forEach((user) => {
+            const form = document.createElement('form');
+            form.dataset.localUsername = user.username;
+            const username = document.createElement('input');
+            username.name = 'username'; username.value = user.username; username.readOnly = true;
+            form.append(userField(t('username'), username));
+            const name = document.createElement('input');
+            name.name = 'name'; name.value = user.name || ''; name.maxLength = 128;
+            form.append(userField(t('userName'), name));
+            const role = document.createElement('select');
+            role.name = 'role';
+            role.add(new Option(t('regularUser'), 'user'));
+            role.add(new Option(t('administrator'), 'admin'));
+            role.value = user.role;
+            form.append(userField(t('userRole'), role));
+            const password = document.createElement('input');
+            password.name = 'password'; password.type = 'password'; password.minLength = 12;
+            password.maxLength = 1024; password.autocomplete = 'new-password';
+            form.append(userField(t('resetUserPassword'), password));
+            const assignments = document.createElement('fieldset');
+            assignments.dataset.userServers = '';
+            const legend = document.createElement('legend'); legend.textContent = t('userServerAssignments');
+            const options = document.createElement('div'); options.dataset.serverOptions = '';
+            assignments.append(legend, options); form.append(assignments);
+            populateUserServerOptions(options, user.servers || []);
+            const enabled = document.createElement('input');
+            enabled.type = 'checkbox'; enabled.name = 'enabled'; enabled.checked = user.enabled;
+            const enabledLabel = userField(t('userEnabled'), enabled); enabledLabel.className = 'check';
+            form.append(enabledLabel);
+            const save = document.createElement('button'); save.type = 'submit'; save.textContent = t('userSave');
+            const remove = document.createElement('button'); remove.type = 'button';
+            remove.dataset.deleteLocalUser = user.username; remove.textContent = t('userDelete');
+            const actions = document.createElement('div'); actions.className = 'history-actions'; actions.append(save, remove);
+            form.append(actions);
+            role.addEventListener('change', () => updateUserRoleFields(form));
+            updateUserRoleFields(form);
+            list.append(form);
+          });
+          message.textContent = '';
+          return true;
+        } catch (error) {
+          message.textContent = t('requestFailed', { error: error.message });
+          return false;
+        }
+      }
+
+      document.querySelector('#local-user-create-form').addEventListener('change', (event) => {
+        if (event.target.name === 'role') updateUserRoleFields(event.currentTarget);
+      });
+      document.querySelector('#local-user-create-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        try {
+          await api('/api/local-users', 'POST', localUserValues(form));
+          form.reset();
+          if (await loadLocalUsers()) document.querySelector('#local-users-message').textContent = t('saved');
+        } catch (error) {
+          document.querySelector('#local-users-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+      document.querySelector('#local-users-list').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = event.target.closest('form[data-local-username]');
+        if (!form) return;
+        try {
+          await api('/api/local-users', 'PUT', localUserValues(form));
+          if (await loadLocalUsers()) document.querySelector('#local-users-message').textContent = t('saved');
+        } catch (error) {
+          document.querySelector('#local-users-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+      document.querySelector('#local-users-list').addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-delete-local-user]');
+        if (!button || !window.confirm(t('confirmDeleteUser', { email: button.dataset.deleteLocalUser }))) return;
+        try {
+          await api('/api/local-users', 'DELETE', { username: button.dataset.deleteLocalUser });
+          if (await loadLocalUsers()) document.querySelector('#local-users-message').textContent = t('saved');
+        } catch (error) {
+          document.querySelector('#local-users-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+
       function renderUsers(users) {
         const list = document.querySelector('#users-list');
         const createForm = document.querySelector('#user-create-form');
@@ -3426,9 +3605,18 @@
           oidcEnabled = status.oidc_enabled === true;
         }
         currentUser = user;
+        if (user.must_change) {
+          authenticated = false;
+          document.querySelector('#login-screen').hidden = true;
+          document.querySelector('#dashboard-header').hidden = true;
+          document.querySelector('#dashboard-layout').hidden = true;
+          document.querySelector('#first-password-screen').hidden = false;
+          return;
+        }
         authenticated = true;
         loadHistoryTileSelection();
         document.querySelector('#login-screen').hidden = true;
+        document.querySelector('#first-password-screen').hidden = true;
         document.querySelector('#dashboard-header').hidden = false;
         document.querySelector('#dashboard-layout').hidden = false;
         applyView();
@@ -3437,20 +3625,92 @@
           requests.push(loadTelegram(), loadMonitoring(), loadChecks(), loadBackups(), ...editableProviders.map(loadProvider));
         }
         await Promise.all(requests);
+        if (authenticated) await loadRelease();
         if (authenticated && location.hash === '#history') await loadHistory();
         if (authenticated && location.hash === '#events') await loadEvents();
-        if (authenticated && location.hash === '#users' && currentUser.is_admin) await loadUsers();
+        if (authenticated && location.hash === '#users' && currentUser.is_admin) await Promise.all([loadUsers(), loadLocalUsers()]);
+        if (authenticated && currentUser.local_admin) await loadAdminOIDC();
       }
+
+      let activeReleaseVersion = '';
+      async function loadRelease() {
+        try {
+          const release = await api('/api/release');
+          activeReleaseVersion = release.version;
+          document.querySelector('#release-version').textContent = release.version.startsWith('v') ? `Release-${release.version}` : release.version;
+          document.querySelector('#release-status').textContent = '';
+          if (!release.show_notes) return;
+          document.querySelector('#release-dialog-version').textContent = `Release-${release.version}`;
+          const list = document.querySelector('#release-notes');
+          list.replaceChildren();
+          (release.notes[currentLanguage] || release.notes.en).forEach((note) => {
+            const item = document.createElement('li');
+            item.textContent = note;
+            list.append(item);
+          });
+          const dialog = document.querySelector('#release-dialog');
+          if (!dialog.open) dialog.showModal();
+        } catch (error) {
+          document.querySelector('#release-status').textContent = t('requestFailed', { error: error.message });
+        }
+      }
+      document.querySelector('#release-dialog').addEventListener('cancel', (event) => event.preventDefault());
+      document.querySelector('#release-dismiss').addEventListener('click', async () => {
+        try {
+          await api('/api/release/acknowledge', 'POST', { version: activeReleaseVersion });
+          document.querySelector('#release-dialog').close();
+        } catch (error) {
+          document.querySelector('#release-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
 
       document.querySelector('#login-form').addEventListener('submit', async (event) => {
         event.preventDefault();
         const form = event.currentTarget;
         try {
-          await api('/api/auth/login', 'POST', { password: form.elements.password.value });
+          await api('/api/auth/login', 'POST', { username: form.elements.username.value, password: form.elements.password.value });
           form.reset();
           await enterDashboard();
         } catch (error) {
           document.querySelector('#login-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+
+      document.querySelector('#first-password-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        try {
+          await api('/api/auth/password', 'POST', { current_password: form.elements.current_password.value, new_password: form.elements.new_password.value });
+          showLogin(t('passwordChanged'));
+        } catch (error) {
+          document.querySelector('#first-password-message').textContent = t('requestFailed', { error: error.message });
+        }
+      });
+      document.querySelector('#first-password-logout').addEventListener('click', async () => {
+        try { await api('/api/auth/logout', 'POST'); showLogin(); }
+        catch (error) { document.querySelector('#first-password-message').textContent = t('requestFailed', { error: error.message }); }
+      });
+
+      async function loadAdminOIDC() {
+        const owner = currentUser;
+        try {
+          const settings = await api('/api/admin/oidc');
+          if (authenticated && currentUser === owner) document.querySelector('#admin-oidc-form').elements.email.value = settings.email || '';
+        } catch (error) {
+          if (authenticated && currentUser === owner) document.querySelector('#admin-oidc-message').textContent = t('requestFailed', { error: error.message });
+        } finally {
+          if (authenticated && currentUser === owner) document.querySelector('#admin-oidc-fields').disabled = false;
+        }
+      }
+      document.querySelector('#admin-oidc-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        try {
+          await api('/api/admin/oidc', 'PUT', { email: form.elements.email.value, password: form.elements.password.value });
+          form.elements.password.value = '';
+          document.querySelector('#admin-oidc-message').textContent = t('saved');
+        } catch (error) {
+          document.querySelector('#admin-oidc-message').textContent = t('requestFailed', { error: error.message });
         }
       });
 
@@ -3668,7 +3928,7 @@
         if (authenticated && location.hash === '#settings') loadBackups();
         if (authenticated && location.hash === '#notifications') loadMonitoring();
         if (authenticated && location.hash === '#notifications') refreshProviderStatus();
-        if (authenticated && location.hash === '#users' && currentUser?.is_admin) loadUsers();
+        if (authenticated && location.hash === '#users' && currentUser?.is_admin) { loadUsers(); loadLocalUsers(); }
         document.querySelectorAll('#security details').forEach((detail) => {
           detail.open = location.hash === '#security';
           saveSecurityDetail(detail);

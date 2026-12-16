@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"net/netip"
@@ -1022,7 +1023,8 @@ func (a *agent) collectEvents(ctx context.Context, since, until int64, types []s
 		want[kind] = true
 	}
 	events := []map[string]any{}
-	if want["ssh_login"] || want["ssh_logout"] || want["fail2ban"] {
+	fail2banLog := env("FAIL2BAN_LOG_PATH", "")
+	if want["ssh_login"] || want["ssh_logout"] || (want["fail2ban"] && fail2banLog == "") {
 		if env("ENABLE_JOURNAL", "") != "1" {
 			return nil, errors.New("Journal access is not enabled for this agent")
 		}
@@ -1054,7 +1056,7 @@ func (a *agent) collectEvents(ctx context.Context, since, until int64, types []s
 				} else if strings.Contains(message, "session closed for user") {
 					kind = "ssh_logout"
 				}
-			} else if strings.HasPrefix(identifier, "fail2ban") && regexp.MustCompile(`\]\s+(Ban|Unban)\s+`).MatchString(message) {
+			} else if fail2banLog == "" && strings.HasPrefix(identifier, "fail2ban") && regexp.MustCompile(`\]\s+(Ban|Unban)\s+`).MatchString(message) {
 				kind = "fail2ban"
 			}
 			if !want[kind] || kind == "" {
@@ -1073,6 +1075,14 @@ func (a *agent) collectEvents(ctx context.Context, since, until int64, types []s
 		if err := scanner.Err(); err != nil {
 			return nil, err
 		}
+	}
+	if want["fail2ban"] && fail2banLog != "" {
+		logEvents, err := readFail2BanLog(ctx, fail2banLog, since, until)
+		if err != nil {
+			log.Printf("Fail2Ban log collection failed: %v", err)
+			return nil, err
+		}
+		events = append(events, logEvents...)
 	}
 	if want["docker"] {
 		if env("ENABLE_DOCKER", "") != "1" {

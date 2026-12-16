@@ -4,7 +4,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/nodesentinel ./cmd/nodesentinel
+ARG NODESENTINEL_VERSION=development
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.buildVersion=${NODESENTINEL_VERSION}" -o /out/nodesentinel ./cmd/nodesentinel
 
 FROM debian:bookworm-slim
 

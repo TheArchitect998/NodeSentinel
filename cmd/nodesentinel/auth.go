@@ -26,6 +26,10 @@ type authenticatedUser struct {
 	Role       string
 	Servers    []string
 	LocalAdmin bool
+	AdminOIDC  bool
+	Username   string
+	Revision   string
+	MustChange bool
 }
 
 func (u authenticatedUser) isAdmin() bool {
@@ -236,6 +240,22 @@ func (d *dashboard) completeOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "OIDC identity email is invalid", http.StatusUnauthorized)
 		return
 	}
+	admin, err := d.bindAdminOIDCIdentity(email, idToken.Subject)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if admin {
+		if err := d.createSession(w, r, authenticatedUser{
+			Username: "admin", Email: email, Name: "Administrator", Role: "admin", LocalAdmin: true,
+			AdminOIDC: true, Revision: idToken.Subject,
+		}); err != nil {
+			writeError(w, http.StatusInternalServerError, "Cannot create session")
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
 	user, err := d.bindOIDCIdentity(email, idToken.Subject, claims.Name)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -263,6 +283,10 @@ func (d *dashboard) bindOIDCIdentity(email, subject, name string) (oidcUser, err
 	users, err := storedOIDCUsers(settings)
 	if err != nil {
 		return oidcUser{}, err
+	}
+	admin := objectAt(settings, "admin_oidc")
+	if stringValue(admin["email"]) == email || stringValue(admin["subject"]) == subject {
+		return oidcUser{}, errors.New("OIDC identity is assigned to the main administrator")
 	}
 	user, exists := users[email]
 	if !exists || !user.Enabled {
@@ -324,6 +348,40 @@ func (d *dashboard) sessionForRequest(r *http.Request) (authenticatedUser, bool,
 		return authenticatedUser{}, false, nil
 	}
 	d.mu.Unlock()
+	if session.User.AdminOIDC {
+		d.store.mu.Lock()
+		settings, err := d.store.readSettings()
+		d.store.mu.Unlock()
+		if err != nil {
+			return authenticatedUser{}, false, err
+		}
+		admin := objectAt(settings, "admin_oidc")
+		if stringValue(admin["email"]) != session.User.Email ||
+			stringValue(admin["subject"]) == "" || stringValue(admin["subject"]) != session.User.Revision {
+			d.deleteSession(cookie.Value)
+			return authenticatedUser{}, false, nil
+		}
+		return session.User, true, nil
+	}
+	if session.User.Username != "" && !session.User.LocalAdmin {
+		d.store.mu.Lock()
+		settings, err := d.store.readSettings()
+		d.store.mu.Unlock()
+		if err != nil {
+			return authenticatedUser{}, false, err
+		}
+		users, err := storedLocalUsers(settings)
+		if err != nil {
+			return authenticatedUser{}, false, err
+		}
+		user, exists := users[session.User.Username]
+		if !exists || !user.Enabled || user.Revision == "" || user.Revision != session.User.Revision {
+			d.deleteSession(cookie.Value)
+			return authenticatedUser{}, false, nil
+		}
+		return authenticatedUser{Username: user.Username, Name: user.Name, Role: user.Role,
+			Servers: user.Servers, Revision: user.Revision, MustChange: user.MustChange}, true, nil
+	}
 	if session.User.LocalAdmin {
 		return session.User, true, nil
 	}
@@ -364,13 +422,14 @@ func userFromRequest(r *http.Request) (authenticatedUser, bool) {
 }
 
 func allowedUserAPI(method, path string) bool {
-	if method == http.MethodPost && path == "/api/auth/logout" {
+	if method == http.MethodPost && (path == "/api/auth/logout" || path == "/api/auth/password" ||
+		path == "/api/release/acknowledge") {
 		return true
 	}
 	if method != http.MethodGet && method != http.MethodHead {
 		return false
 	}
-	return path == "/api/dashboard" || path == "/api/events" ||
+	return path == "/api/release" || path == "/api/dashboard" || path == "/api/events" ||
 		path == "/api/history" || path == "/api/history/containers" || path == "/api/history/services"
 }
 
@@ -456,6 +515,10 @@ func (d *dashboard) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, exists := users[user.Email]; exists {
 		writeError(w, http.StatusConflict, "A user with this email already exists")
+		return
+	}
+	if stringValue(objectAt(settings, "admin_oidc")["email"]) == user.Email {
+		writeError(w, http.StatusConflict, "Email is already assigned to the main administrator")
 		return
 	}
 	users[user.Email] = user

@@ -351,6 +351,7 @@ var monitoringSchemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS provider_hardware (host TEXT, provider TEXT, issues TEXT, last_sent REAL, PRIMARY KEY(host, provider))`,
 	`CREATE TABLE IF NOT EXISTS provider_checks (name TEXT, provider TEXT, down INTEGER, PRIMARY KEY(name, provider))`,
 	`CREATE TABLE IF NOT EXISTS notification_cursors (host TEXT, provider TEXT, kind TEXT, until_time INTEGER NOT NULL, PRIMARY KEY(host, provider, kind))`,
+	`CREATE TABLE IF NOT EXISTS release_acknowledgements (identity TEXT NOT NULL, version TEXT NOT NULL, PRIMARY KEY(identity, version))`,
 	`CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)`,
 }
 
@@ -488,10 +489,18 @@ func (d *dashboard) handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/oidc/callback", d.completeOIDCLogin)
 	mux.HandleFunc("POST /api/auth/logout", d.logout)
 	mux.HandleFunc("POST /api/auth/password", d.changePassword)
+	mux.HandleFunc("GET /api/release", d.getRelease)
+	mux.HandleFunc("POST /api/release/acknowledge", d.acknowledgeRelease)
+	mux.HandleFunc("GET /api/admin/oidc", d.adminOIDCSettings)
+	mux.HandleFunc("PUT /api/admin/oidc", d.adminOIDCSettings)
 	mux.HandleFunc("GET /api/users", d.getUsers)
 	mux.HandleFunc("POST /api/users", d.createUser)
 	mux.HandleFunc("PUT /api/users", d.updateUser)
 	mux.HandleFunc("DELETE /api/users", d.deleteUser)
+	mux.HandleFunc("GET /api/local-users", d.getLocalUsers)
+	mux.HandleFunc("POST /api/local-users", d.saveLocalUser)
+	mux.HandleFunc("PUT /api/local-users", d.saveLocalUser)
+	mux.HandleFunc("DELETE /api/local-users", d.deleteLocalUser)
 	mux.HandleFunc("GET /api/telegram", d.getTelegram)
 	mux.HandleFunc("PUT /api/telegram", d.setTelegram)
 	mux.HandleFunc("GET /api/notifications/{provider}", d.getProvider)
@@ -536,6 +545,11 @@ func (d *dashboard) protectAPI(next http.Handler) http.Handler {
 				}
 				if !authenticated {
 					writeError(w, http.StatusUnauthorized, "Authentication required")
+					return
+				}
+				if user.MustChange && !(r.Method == http.MethodPost &&
+					(r.URL.Path == "/api/auth/password" || r.URL.Path == "/api/auth/logout")) {
+					writeError(w, http.StatusForbidden, "Password change required")
 					return
 				}
 				if !user.isAdmin() && !allowedUserAPI(r.Method, r.URL.Path) {
@@ -583,11 +597,13 @@ func (d *dashboard) authStatus(w http.ResponseWriter, r *http.Request) {
 	_, configured := settings["password"]
 	response := map[string]any{
 		"configured": configured, "authenticated": authenticated, "oidc_enabled": d.oidcEnabled,
+		"version": buildVersion,
 	}
 	if authenticated {
 		response["user"] = map[string]any{
 			"email": user.Email, "name": user.Name, "role": user.Role,
 			"is_admin": user.isAdmin(), "local_admin": user.LocalAdmin,
+			"username": user.Username, "must_change": user.MustChange,
 		}
 	}
 	writeJSON(w, http.StatusOK, response)
@@ -596,6 +612,7 @@ func (d *dashboard) authStatus(w http.ResponseWriter, r *http.Request) {
 func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Password string `json:"password"`
+		Username string `json:"username"`
 	}
 	if !decodeBody(w, r, &input) {
 		return
@@ -623,16 +640,38 @@ func (d *dashboard) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "Too many login attempts; try again in five minutes")
 		return
 	}
-	valid := utf8.RuneCountInString(input.Password) <= 1024 && checkPassword(input.Password, saved)
+	username := strings.ToLower(strings.TrimSpace(input.Username))
+	if username == "" {
+		username = "admin"
+	}
+	user := authenticatedUser{Role: "admin", Name: "Administrator", LocalAdmin: true, Username: "admin"}
+	valid := false
+	if username == "admin" {
+		valid = utf8.RuneCountInString(input.Password) <= 1024 && checkPassword(input.Password, saved)
+	} else {
+		users, err := storedLocalUsers(settings)
+		if err != nil {
+			d.mu.Unlock()
+			writeError(w, http.StatusInternalServerError, "Cannot read user settings")
+			return
+		}
+		local, exists := users[username]
+		valid = exists && local.Enabled && local.Revision != "" &&
+			utf8.RuneCountInString(input.Password) <= 1024 && checkPassword(input.Password, local.Password)
+		if valid {
+			user = authenticatedUser{Username: local.Username, Name: local.Name, Role: local.Role,
+				Servers: local.Servers, Revision: local.Revision, MustChange: local.MustChange}
+		}
+	}
 	if !valid {
 		d.loginAttempts[address] = append(attempts, now)
 		d.mu.Unlock()
-		writeError(w, http.StatusUnauthorized, "Invalid password")
+		writeError(w, http.StatusUnauthorized, "Invalid username or password")
 		return
 	}
 	delete(d.loginAttempts, address)
 	d.mu.Unlock()
-	if err := d.createSession(w, r, authenticatedUser{Role: "admin", Name: "Administrator", LocalAdmin: true}); err != nil {
+	if err := d.createSession(w, r, user); err != nil {
 		writeError(w, http.StatusInternalServerError, "Cannot create session")
 		return
 	}
@@ -663,7 +702,30 @@ func (d *dashboard) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "Cannot read dashboard settings")
 		return
 	}
+	identity, ok := userFromRequest(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Authentication required")
+		return
+	}
 	saved, ok := settings["password"].(map[string]any)
+	var users map[string]localUser
+	var local localUser
+	if identity.Username != "" && !identity.LocalAdmin {
+		users, err = storedLocalUsers(settings)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Cannot read user settings")
+			return
+		}
+		local, ok = users[identity.Username]
+		if !ok || !local.Enabled || local.Revision != identity.Revision {
+			writeError(w, http.StatusUnauthorized, "Authentication required")
+			return
+		}
+		saved = local.Password
+	} else if !identity.LocalAdmin {
+		writeError(w, http.StatusForbidden, "Local account required")
+		return
+	}
 	if !ok || utf8.RuneCountInString(input.CurrentPassword) > 1024 || !checkPassword(input.CurrentPassword, saved) {
 		writeError(w, http.StatusBadRequest, "Invalid current password")
 		return
@@ -672,19 +734,38 @@ func (d *dashboard) changePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if checkPassword(input.NewPassword, saved) {
+		writeError(w, http.StatusBadRequest, "New password must differ from the current password")
+		return
+	}
 	hash, err := passwordHash(input.NewPassword)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "Cannot secure dashboard password")
 		return
 	}
-	settings["password"] = hash
+	if users != nil {
+		revision, err := randomToken(16)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Cannot secure user account")
+			return
+		}
+		local.Password, local.MustChange, local.Revision = hash, false, revision
+		users[local.Username] = local
+		settings["local_users"] = users
+	} else {
+		settings["password"] = hash
+	}
 	if err := d.store.writeSettings(settings); err != nil {
 		writeError(w, http.StatusInternalServerError, "Cannot save dashboard settings")
 		return
 	}
-	d.mu.Lock()
-	clear(d.sessions)
-	d.mu.Unlock()
+	if users == nil {
+		d.mu.Lock()
+		clear(d.sessions)
+		d.mu.Unlock()
+	} else if cookie, err := r.Cookie(sessionCookieName); err == nil {
+		d.deleteSession(cookie.Value)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

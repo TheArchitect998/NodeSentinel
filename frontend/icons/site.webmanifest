@@ -4,7 +4,7 @@
   "short_name": "NodeSentinel",
   "start_url": "/",
   "scope": "/",
-  "display": "browser",
+  "display": "standalone",
   "background_color": "#071321",
   "theme_color": "#071321",
   "icons": [

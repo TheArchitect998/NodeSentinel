@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
   <title id="title">NodeSentinel Mark</title>
   <desc id="desc">Geometrischer Eulenkopf mit Monitoring-Pulslinie</desc>
-<g transform="translate(8 8) scale(.153) translate(-100 -100)">
+<g transform="translate(7.4 8) scale(.153) translate(-100 -100)">
 <path fill="#1eecc5" d="M103 117 335 230 470 402 215 262Z"/>
 <path fill="#1eecc5" d="M833 117 601 230 466 402 721 262Z"/>
 <path fill="#1eecc5" d="M370 240Q470 222 570 240L470 308Z"/>
