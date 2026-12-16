@@ -7,6 +7,7 @@
 
 state/
 node_modules/
+/vorlagen/
 /playwright-report/
 /test-results/
 __pycache__/
@@ -17,15 +18,3 @@ __pycache__/
 *.swo
 /nodesentinel.config.json
 /homelab-dashboard.config.json
-/Planung.txt
-/Zukunft.txt
-/wechsel.txt
-/Apps-Planung.txt
-/Release-v2.4.4.txt
-/Release-v2.4.5.txt
-/Release-v2.4.6.txt
-/Release-v2.4.7.txt
-/Release-v2.4.8.txt
-/fail2ban.txt
-/Docker-Hub-Agent.txt
-/Docker-Hub-Dashboard.txt
