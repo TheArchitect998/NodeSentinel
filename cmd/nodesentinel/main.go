@@ -172,6 +172,7 @@ func setupDashboardPassword() error {
 		return fmt.Errorf("secure dashboard password: %w", err)
 	}
 	settings["password"] = hash
+	settings["installed_version"] = buildVersion
 	if err := store.writeSettings(settings); err != nil {
 		return err
 	}

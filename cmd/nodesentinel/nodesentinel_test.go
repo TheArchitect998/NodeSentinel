@@ -70,6 +70,123 @@ func loginForTest(t *testing.T, d *dashboard, password string) *http.Cookie {
 	return nil
 }
 
+func TestFail2BanNotificationText(t *testing.T) {
+	tests := []struct {
+		message string
+		want    []string
+	}{
+		{"NOTICE [sshd] Ban 192.0.2.1", []string{"gesperrt", "server-a", "sshd", "192.0.2.1"}},
+		{"NOTICE [web-login] Unban 2001:db8::1", []string{"entsperrt", "server-a", "web-login", "2001:db8::1"}},
+		{"unexpected event", []string{"server-a", "unexpected event"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.message, func(t *testing.T) {
+			got := notificationText("server-a", map[string]any{"type": "fail2ban", "message": tt.message})
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("notificationText() = %q, missing %q", got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestFail2BanLogCollectionWithoutJournal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "fail2ban.log")
+	start := time.Date(2026, 12, 16, 11, 0, 0, 0, time.Local)
+	line := func(at time.Time, action, ip string) string {
+		return at.Format("2006-01-02 15:04:05,000") + " fail2ban.actions [123]: NOTICE [sshd] " + action + " " + ip + "\n"
+	}
+	if err := os.WriteFile(path+".1", []byte(line(start.Add(time.Second), "Ban", "192.0.2.1")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	content := line(start.Add(2*time.Second), "Restore Ban", "192.0.2.1") +
+		line(start.Add(3*time.Second), "Unban", "192.0.2.1") +
+		line(start.Add(10*time.Second), "Ban", "192.0.2.2")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("NODESENTINEL_ENABLE_JOURNAL", "0")
+	t.Setenv("NODESENTINEL_FAIL2BAN_LOG_PATH", path)
+	a := &agent{}
+	events, err := a.collectEvents(context.Background(), start.Unix(), start.Add(5*time.Second).Unix(), []string{"fail2ban"}, false)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("collected events = %v, error = %v", events, err)
+	}
+	if !strings.Contains(fmt.Sprint(events[0]["message"]), "Ban 192.0.2.1") ||
+		!strings.Contains(fmt.Sprint(events[1]["message"]), "Unban 192.0.2.1") {
+		t.Fatalf("unexpected events: %v", events)
+	}
+	t.Setenv("NODESENTINEL_FAIL2BAN_LOG_PATH", filepath.Join(dir, "missing.log"))
+	if _, err := a.collectEvents(context.Background(), start.Unix(), start.Add(time.Minute).Unix(), []string{"fail2ban"}, false); err == nil {
+		t.Fatal("missing Fail2Ban log was not reported")
+	}
+	if err := os.WriteFile(path, []byte(line(start.Add(time.Second), "Other Ban", "192.0.2.3")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFail2BanLog(context.Background(), path, start.Unix(), start.Add(time.Minute).Unix()); err == nil {
+		t.Fatal("unsupported Fail2Ban event format was not reported")
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Truncate(maxFail2BanLogSize + 1); err != nil {
+		file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFail2BanLog(context.Background(), path, start.Unix(), start.Add(time.Minute).Unix()); err == nil {
+		t.Fatal("oversized Fail2Ban log was not reported")
+	}
+}
+
+func TestDashboardIconAlignment(t *testing.T) {
+	for _, name := range []string{"icon-192.png", "icon-512.png", "icon-maskable-512.png"} {
+		t.Run(name, func(t *testing.T) {
+			file, err := os.Open(filepath.Join("..", "..", "frontend", "icons", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			img, err := png.Decode(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bounds := img.Bounds()
+			minX, maxX := bounds.Max.X, bounds.Min.X
+			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+				for x := bounds.Min.X; x < bounds.Max.X; x++ {
+					r, g, b, a := img.At(x, y).RGBA()
+					if a <= 127*257 || !((g > 110*257 && g*10 > r*14 && g*10 > b*11) || (r > 180*257 && r*10 > g*12 && g > 50*257)) {
+						continue
+					}
+					if x < minX {
+						minX = x
+					}
+					if x > maxX {
+						maxX = x
+					}
+					if name == "icon-maskable-512.png" {
+						dx, dy := 2*x-(bounds.Dx()-1), 2*y-(bounds.Dy()-1)
+						diameter := bounds.Dx() * 4 / 5
+						if dx*dx+dy*dy > diameter*diameter {
+							t.Fatalf("icon artwork at %d,%d is outside the maskable safe zone", x, y)
+						}
+					}
+				}
+			}
+			offset := minX + maxX - (bounds.Dx() - 1)
+			if minX > maxX || offset < -4 || offset > 4 {
+				t.Errorf("icon artwork is not horizontally centered: x=%d..%d, width=%d", minX, maxX, bounds.Dx())
+			}
+		})
+	}
+}
+
 func TestDashboardBrandAssets(t *testing.T) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -133,6 +250,7 @@ func TestDashboardBrandAssets(t *testing.T) {
 	}
 	var data struct {
 		StartURL string `json:"start_url"`
+		Display  string `json:"display"`
 		Icons    []struct {
 			Src string `json:"src"`
 		} `json:"icons"`
@@ -140,7 +258,7 @@ func TestDashboardBrandAssets(t *testing.T) {
 	if err := json.Unmarshal(manifest.Body.Bytes(), &data); err != nil {
 		t.Fatal(err)
 	}
-	if data.StartURL != "/" || len(data.Icons) != 3 {
+	if data.StartURL != "/" || data.Display != "standalone" || len(data.Icons) != 3 {
 		t.Fatalf("unexpected manifest: %+v", data)
 	}
 	for _, icon := range data.Icons {

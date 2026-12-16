@@ -32,6 +32,10 @@ services:
       # NODESENTINEL_ENABLE_JOURNAL: "1"
       # NODESENTINEL_JOURNAL_DIR: /host/journal
 
+      # Optional alternative source for Fail2Ban ban/unban events:
+      # NODESENTINEL_FAIL2BAN_LOG_PATH: /host/log/fail2ban.log
+      # TZ: Europe/Berlin # Must match the timezone used by the host log.
+
       # Fail2Ban: Set to "1" and verify the host socket path.
       # Details: https://nodesentinel.de/docs/docker/#zusätzliche-hostquellen
       # NODESENTINEL_ENABLE_FAIL2BAN: "1"
@@ -83,6 +87,14 @@ services:
       # - type: bind
       #   source: /var/log/journal/<machine-id>
       #   target: /host/journal
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
+      # Fail2Ban log directory: read-only, but may expose other sensitive logs.
+      # A directory mount follows rotation; mounting one file does not.
+      # - type: bind
+      #   source: /var/log
+      #   target: /host/log
       #   read_only: true
       #   bind:
       #     create_host_path: false

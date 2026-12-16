@@ -1,5 +1,16 @@
 const { test, expect } = require('@playwright/test');
 
+test('dashboard is installable as a standalone web app', async ({ page }) => {
+  await page.goto('/');
+  const cdp = await page.context().newCDPSession(page);
+  const manifest = await cdp.send('Page.getAppManifest');
+  const installability = await cdp.send('Page.getInstallabilityErrors');
+  expect(manifest.errors).toEqual([]);
+  expect(manifest.manifest.display).toBe('kStandalone');
+  expect(new URL(manifest.manifest.startUrl).pathname).toBe('/');
+  expect(installability.installabilityErrors).toEqual([]);
+});
+
 test('live refresh preserves scroll, focused disclosure, and its open state', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#hosts')).toBeVisible();
@@ -116,4 +127,83 @@ test('administrators can provision OIDC users with server assignments', async ({
   await expect(page.locator('#users-message')).toHaveText('Gespeichert.');
   await expect(page.locator('#users-list form [name="email"]')).toHaveValue('monitor@example.test');
   await expect(page.locator('#users-list form [name="servers"][value="host-1"]')).toBeChecked();
+});
+
+test('a first login requires a password change before entering the dashboard', async ({ page }) => {
+  await page.route('**/api/auth/status', (route) => route.fulfill({
+    json: { configured: true, authenticated: true, user: { username: 'viewer', role: 'user', is_admin: false, must_change: true } }
+  }));
+  await page.route('**/api/auth/password', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ current_password: 'initial-password', new_password: 'changed-password' });
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/');
+  await expect(page.locator('#first-password-screen')).toBeVisible();
+  await expect(page.locator('#dashboard-layout')).toBeHidden();
+  await page.locator('#first-password-form [name="current_password"]').fill('initial-password');
+  await page.locator('#first-password-form [name="new_password"]').fill('changed-password');
+  await page.locator('#first-password-form button[type="submit"]').click();
+  await expect(page.locator('#login-screen')).toBeVisible();
+  await expect(page.locator('#login-message')).toContainText('erneut anmelden');
+});
+
+test('release notes appear once and are acknowledged', async ({ page }) => {
+  let acknowledged = false;
+  await page.route('**/api/release', (route) => route.fulfill({
+    json: { version: 'v2.4.7', show_notes: !acknowledged, notes: { de: ['Neue Funktion'], en: ['New feature'] } }
+  }));
+  await page.route('**/api/release/acknowledge', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ version: 'v2.4.7' });
+    acknowledged = true;
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.goto('/');
+  await expect(page.locator('#release-dialog')).toBeVisible();
+  await expect(page.locator('#release-version')).toHaveText('Release-v2.4.7');
+  await expect(page.locator('#release-notes')).toContainText('Neue Funktion');
+  await page.locator('#release-dismiss').click();
+  await expect(page.locator('#release-dialog')).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#release-version')).toHaveText('Release-v2.4.7');
+  await expect(page.locator('#release-dialog')).toBeHidden();
+});
+
+test('administrators can create a local user with an initial password', async ({ page }) => {
+  let created;
+  await page.route('**/api/local-users', async (route) => {
+    if (route.request().method() === 'POST') {
+      created = route.request().postDataJSON();
+      await route.fulfill({ status: 201, json: { ok: true } });
+    } else {
+      await route.fulfill({ json: { users: created ? [{ ...created, password: undefined }] : [] } });
+    }
+  });
+  await page.goto('/#users');
+  const form = page.locator('#local-user-create-form');
+  await form.locator('[name="username"]').fill('viewer');
+  await form.locator('[name="name"]').fill('Viewer');
+  await form.locator('[name="password"]').fill('initial-password');
+  await form.locator('[data-server-options] input[value="host-1"]').check();
+  await form.locator('button[type="submit"]').click();
+  await expect(page.locator('#local-users-message')).toHaveText('Gespeichert.');
+  expect(created).toMatchObject({ username: 'viewer', role: 'user', password: 'initial-password', servers: ['host-1'] });
+  await expect(page.locator('#local-users-list [name="username"]')).toHaveValue('viewer');
+});
+
+test('main administrator can link an OIDC email with password confirmation', async ({ page }) => {
+  await page.route('**/api/admin/oidc', async (route) => {
+    if (route.request().method() === 'PUT') {
+      expect(route.request().postDataJSON()).toEqual({ email: 'admin@example.test', password: 'admin-password' });
+      await route.fulfill({ json: { ok: true } });
+    } else {
+      await route.fulfill({ json: { email: '', linked: false } });
+    }
+  });
+  await page.goto('/#settings');
+  const form = page.locator('#admin-oidc-form');
+  await form.locator('[name="email"]').fill('admin@example.test');
+  await form.locator('[name="password"]').fill('admin-password');
+  await form.locator('button[type="submit"]').click();
+  await expect(page.locator('#admin-oidc-message')).toHaveText('Gespeichert.');
+  await expect(form.locator('[name="password"]')).toHaveValue('');
 });

@@ -19,11 +19,14 @@ import (
 	"net/smtp"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+var fail2banNotificationPattern = regexp.MustCompile(`\[([^\]\r\n]+)\]\s+(Ban|Unban)\s+(\S+)`)
 
 func enabledProviders(settings map[string]any) map[string]map[string]any {
 	result := map[string]map[string]any{}
@@ -557,6 +560,18 @@ func (d *dashboard) agentRequestWithQuery(ctx context.Context, name string, item
 
 func notificationText(host string, event map[string]any) string {
 	kind := stringValue(event["type"])
+	if kind == "fail2ban" {
+		message := stringValue(event["message"])
+		matches := fail2banNotificationPattern.FindStringSubmatch(message)
+		if len(matches) == 4 && net.ParseIP(matches[3]) != nil {
+			action := "🚨 Fail2Ban: IP-Adresse gesperrt"
+			if matches[2] == "Unban" {
+				action = "✅ Fail2Ban: IP-Adresse entsperrt"
+			}
+			return fmt.Sprintf("%s\n🖥 Host: %s\nJail: %s\n🌐 IP-Adresse: %s", action, host, matches[1], matches[3])
+		}
+		return host + ": " + message
+	}
 	if kind == "docker" && (stringValue(event["action"]) == "start" || stringValue(event["action"]) == "die") {
 		action := stringValue(event["action"])
 		code := stringValue(event["exit_code"])
