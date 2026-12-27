@@ -3,6 +3,12 @@
 !Dockerfile.agent
 !go.mod
 !go.sum
+!LICENSE
+!NOTICE
+!licenses/
+!licenses/icons/
+!licenses/icons/feather/
+!licenses/icons/feather/**
 !cmd/
 !cmd/**
 !frontend/

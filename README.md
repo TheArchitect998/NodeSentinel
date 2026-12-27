@@ -47,3 +47,17 @@ Other bug reports and ideas are welcome as
 [GitHub issues](https://github.com/TheArchitect998/NodeSentinel/issues).
 
 NodeSentinel is licensed under the [Apache License 2.0](LICENSE).
+
+The Docker images include the project license in `/licenses/` and Go
+dependency license texts in `/licenses/third_party/go/`, with a license report
+in `/licenses/third_party/go-licenses.csv`. Go's standard-library and vendored
+module licenses are included separately in `go/go-standard-library/`. The
+dashboard currently ships static frontend files rather than an npm bundle;
+Playwright is used only for tests. The activity icon's geometry matches Feather,
+but its origin is unverified; Feather's license is included as a precaution
+in `/licenses/third_party/icons/feather/` in the dashboard image. The provenance
+and licensing of the other inline dashboard icons still need verification.
+Debian package copyright and license
+information is available under `/usr/share/doc/` and `/usr/share/common-licenses/`
+in each image. The Debian base and installed packages include GPL- and LGPL-licensed components;
+the agent also includes GPL-licensed fail2ban, ufw and smartmontools.
